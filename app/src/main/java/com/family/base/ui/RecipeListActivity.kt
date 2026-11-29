@@ -79,6 +79,15 @@ class RecipeListActivity : AppCompatActivity() {
             false
         ) ?: false
         Logger.log(TAG, "detailLauncher result: code=${result.resultCode}, changed=$changed")
+
+        // 🆕 v23.4.9 (28.11.2026): если поиск был активен — при возврате из карточки
+        // рецепта сбрасываем его и скрываем строку поиска. Лупа остаётся в тулбаре:
+        // захочет найти снова — нажмёт и введёт запрос заново.
+        if (searchVisible || viewModel.getSearchQuery().isNotBlank()) {
+            Logger.log(TAG, "detailLauncher: reset search on return from card")
+            resetSearchAfterDetail()
+        }
+
         if (result.resultCode == RESULT_OK && changed) {
             viewModel.loadContent()
         }
@@ -261,6 +270,20 @@ class RecipeListActivity : AppCompatActivity() {
             binding.etSearch.requestFocus()
             showKeyboard()
         }
+    }
+
+    /**
+     * 🆕 v23.4.9 (28.11.2026): сброс поиска при возврате из карточки рецепта.
+     * Скрываем строку поиска, очищаем поле и запрос в ViewModel,
+     * перезагружаем контент, чтобы список снова показал всё.
+     */
+    private fun resetSearchAfterDetail() {
+        searchRunnable?.let { binding.root.removeCallbacks(it) }
+        searchVisible = false
+        binding.searchLayout.visibility = View.GONE
+        binding.etSearch.setText("")
+        viewModel.clearSearch()
+        hideKeyboard()
     }
 
     private fun hideKeyboard() {
@@ -900,8 +923,6 @@ class RecipeListActivity : AppCompatActivity() {
             Logger.log(TAG, "currentSortType observer: ${sortType.key}")
             updateSortButtonText(sortType)
             // 🆕 v23.4.9 (28.11.2026): при смене сортировки — прокрутить список в начало.
-            // Сработает после того, как loadContent() принесёт новый список
-            // (флаг применяется в rebuildList()).
             pendingScrollToTop = true
         }
 
