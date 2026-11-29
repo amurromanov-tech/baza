@@ -16,6 +16,9 @@ import java.util.Locale
 /**
  * 🆕 v21.1.0 (Шаг 1.4b-1): адаптер списка рецептов.
  * Использует item_recipe.xml (исходный вид).
+ *
+ * 🆕 v23.4.9 (28.11.2026): добавлен folderPath — путь к папке рецепта
+ * (показывается только в результатах поиска, если рецепт лежит не в текущем контексте).
  */
 class RecipeAdapter(
     private val onRecipeClick: (RecipeEntity) -> Unit,
@@ -24,7 +27,9 @@ class RecipeAdapter(
 
     data class RecipeListItem(
         val recipe: RecipeEntity,
-        val photoFile: java.io.File?
+        val photoFile: java.io.File?,
+        // 🆕 v23.4.9 (28.11.2026): путь к папке (только в результатах поиска)
+        val folderPath: String? = null
     )
 
     private var items: List<RecipeListItem> = emptyList()
@@ -66,6 +71,15 @@ class RecipeAdapter(
 
         // ---------- Название ----------
         holder.title.text = recipe.title
+
+        // ---------- 🆕 Путь к папке (только в результатах поиска) ----------
+        val folderPath = item.folderPath
+        if (folderPath.isNullOrBlank()) {
+            holder.folderPath.visibility = View.GONE
+        } else {
+            holder.folderPath.visibility = View.VISIBLE
+            holder.folderPath.text = "📁 $folderPath"
+        }
 
         // ---------- Описание ----------
         val desc = recipe.description?.trim()
@@ -112,6 +126,8 @@ class RecipeAdapter(
         val colorBar: View = view.findViewById(R.id.colorBar)
         val photo: ImageView = view.findViewById(R.id.ivRecipePhoto)
         val title: TextView = view.findViewById(R.id.tvRecipeTitle)
+        // 🆕 v23.4.9 (28.11.2026): путь к папке (только в результатах поиска)
+        val folderPath: TextView = view.findViewById(R.id.tvRecipeFolderPath)
         val description: TextView = view.findViewById(R.id.tvRecipeDescription)
         val meta: TextView = view.findViewById(R.id.tvRecipeMeta)
     }
