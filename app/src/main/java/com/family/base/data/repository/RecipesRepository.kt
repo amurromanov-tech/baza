@@ -41,6 +41,14 @@ import javax.net.ssl.SSLHandshakeException
  *   - getRecipesByCountry* (фильтр по стране + все сортировки)
  *   - getDistinctCountriesWithCount* (для BottomSheet «По странам»)
  *   - createRecipe теперь принимает cuisineCountry (обязательное поле)
+ *
+ * 🆕 v23.4.9 (28.11.2026): ГЛОБАЛЬНЫЙ ПОИСК ПО «МОИМ РЕЦЕПТАМ».
+ * Удалены обёртки searchInFolder / searchInFolderByCountry /
+ * searchRootRecipes / searchRootRecipesByCountry — поиск теперь всегда
+ * глобальный (по всем папкам на любой глубине).
+ * Добавлены:
+ *   - searchAllUserRecipes(query)
+ *   - searchAllUserRecipesByCountry(query, country)
  */
 class RecipesRepository(
     private val db: AppDatabase,
@@ -372,6 +380,32 @@ class RecipesRepository(
                 else db.recipeDao().searchBySource(source, query.trim())
             } catch (e: Exception) {
                 Logger.log(TAG, "searchRecipes ERROR: ${e.message}", e)
+                emptyList()
+            }
+        }
+
+    /**
+     * 🆕 v23.4.9 (28.11.2026): глобальный поиск по «Моим рецептам» (все папки).
+     */
+    suspend fun searchAllUserRecipes(query: String): List<RecipeEntity> =
+        withContext(Dispatchers.IO) {
+            try {
+                db.recipeDao().searchAllUserRecipes(query.trim())
+            } catch (e: Exception) {
+                Logger.log(TAG, "searchAllUserRecipes ERROR: ${e.message}", e)
+                emptyList()
+            }
+        }
+
+    /**
+     * 🆕 v23.4.9 (28.11.2026): глобальный поиск по «Моим рецептам» с фильтром по стране.
+     */
+    suspend fun searchAllUserRecipesByCountry(query: String, country: String): List<RecipeEntity> =
+        withContext(Dispatchers.IO) {
+            try {
+                db.recipeDao().searchAllUserRecipesByCountry(query.trim(), country)
+            } catch (e: Exception) {
+                Logger.log(TAG, "searchAllUserRecipesByCountry ERROR: ${e.message}", e)
                 emptyList()
             }
         }
@@ -733,31 +767,6 @@ class RecipesRepository(
         }
     }
 
-    suspend fun searchInFolder(folderId: String, query: String): List<RecipeEntity> =
-        withContext(Dispatchers.IO) {
-            try {
-                if (query.isBlank()) db.recipeDao().getByFolderNewest(folderId)
-                else db.recipeDao().searchInFolder(folderId, query.trim())
-            } catch (e: Exception) {
-                Logger.log(TAG, "searchInFolder ERROR: ${e.message}", e)
-                emptyList()
-            }
-        }
-
-    suspend fun searchInFolderByCountry(
-        folderId: String,
-        country: String,
-        query: String
-    ): List<RecipeEntity> = withContext(Dispatchers.IO) {
-        try {
-            if (query.isBlank()) db.recipeDao().getByFolderAndCountry(folderId, country)
-            else db.recipeDao().searchInFolderByCountry(folderId, country, query.trim())
-        } catch (e: Exception) {
-            Logger.log(TAG, "searchInFolderByCountry ERROR: ${e.message}", e)
-            emptyList()
-        }
-    }
-
     suspend fun getDistinctCountriesWithCountInFolder(folderId: String): List<CountryCountRow> =
         withContext(Dispatchers.IO) {
             try {
@@ -818,31 +827,6 @@ class RecipesRepository(
         }
     }
 
-    suspend fun searchRootRecipes(source: String, query: String): List<RecipeEntity> =
-        withContext(Dispatchers.IO) {
-            try {
-                if (query.isBlank()) db.recipeDao().getRootRecipesNewest(source)
-                else db.recipeDao().searchRootRecipes(source, query.trim())
-            } catch (e: Exception) {
-                Logger.log(TAG, "searchRootRecipes ERROR: ${e.message}", e)
-                emptyList()
-            }
-        }
-
-    suspend fun searchRootRecipesByCountry(
-        source: String,
-        country: String,
-        query: String
-    ): List<RecipeEntity> = withContext(Dispatchers.IO) {
-        try {
-            if (query.isBlank()) db.recipeDao().getRootRecipesByCountry(source, country)
-            else db.recipeDao().searchRootRecipesByCountry(source, country, query.trim())
-        } catch (e: Exception) {
-            Logger.log(TAG, "searchRootRecipesByCountry ERROR: ${e.message}", e)
-            emptyList()
-        }
-    }
-
     suspend fun getDistinctCountriesWithCountInRoot(source: String): List<CountryCountRow> =
         withContext(Dispatchers.IO) {
             try {
@@ -857,9 +841,6 @@ class RecipesRepository(
     // 🆕 6. v23.4.9: СЧЁТЧИКИ РЕЙТИНГА И СТРАНА КУХНИ
     // ============================================================
 
-    /**
-     * 🆕 +1 к лайкам рецепта.
-     */
     suspend fun incrementLikes(recipeId: String, currentUser: String): RecipeEntity? =
         withContext(Dispatchers.IO) {
             try {
@@ -932,17 +913,6 @@ class RecipesRepository(
             }
         }
 
-    // ============================================================
-    // 🆕 v23.4.9 (27.11.2026): ДЕКРЕМЕНТ СЧЁТЧИКОВ (отмена долгого нажатия)
-    //
-    // Защита от ухода в минус реализована в SQL (MAX(0, value - 1)).
-    // Даже если счётчик уже 0, он останется 0.
-    // ============================================================
-
-    /**
-     * 🆕 -1 к лайкам (отмена долгого нажатия).
-     * Защита от ухода в минус: MAX(0, likes - 1) в SQL.
-     */
     suspend fun decrementLikes(recipeId: String, currentUser: String): RecipeEntity? =
         withContext(Dispatchers.IO) {
             try {
@@ -967,9 +937,6 @@ class RecipesRepository(
             }
         }
 
-    /**
-     * 🆕 -1 к дизлайкам (отмена долгого нажатия).
-     */
     suspend fun decrementDislikes(recipeId: String, currentUser: String): RecipeEntity? =
         withContext(Dispatchers.IO) {
             try {
@@ -994,9 +961,6 @@ class RecipesRepository(
             }
         }
 
-    /**
-     * 🆕 -1 к счётчику приготовлений (отмена долгого нажатия).
-     */
     suspend fun decrementCookedCount(recipeId: String, currentUser: String): RecipeEntity? =
         withContext(Dispatchers.IO) {
             try {
@@ -1117,16 +1081,3 @@ class RecipesRepository(
         return@withContext null
     }
 }
-
-// ============================================================
-// 🆕 v23.4.9 (27.11.2026) — отмена долгим нажатием
-// Добавлены методы декремента счётчиков:
-//   - decrementLikes
-//   - decrementDislikes
-//   - decrementCookedCount
-// Все методы:
-//   - Проверяют существование рецепта и что он не удалён
-//   - Вызывают DAO-методы с SQL-защитой MAX(0, value - 1)
-//   - Логируют изменения в outbox для синка
-//   - Возвращают обновлённый RecipeEntity или null при ошибке
-// ============================================================
