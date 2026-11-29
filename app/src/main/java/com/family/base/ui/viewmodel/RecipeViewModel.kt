@@ -168,21 +168,34 @@ class RecipeViewModel(application: Application) : AndroidViewModel(application) 
                     emptyMap()
                 }
 
-                // 3. Рецепты уровня — 🆕 v23.4.9: учитываем sortType и currentCountryFilter
+                // 3. Рецепты уровня — 🆕 v23.4.9 (28.11.2026): ГЛОБАЛЬНЫЙ ПОИСК.
+                // При hasQuery для source == user ищем по ВСЕМ «Моим рецептам»
+                // (все папки на любой глубине), независимо от того, где открыт поиск.
+                // Для source == ai папок нет — searchRecipes / searchRecipesByCountry.
                 val recipesList: List<RecipeEntity> = when {
                     isAi -> {
                         when {
-                            hasQuery -> recipesRepository.searchRecipes(source, searchQuery)
-                            country != null -> recipesRepository.getRecipesByCountry(source, country, sort.key)
-                            else -> recipesRepository.getRecipesBySourceSorted(source, sort.key)
+                            hasQuery && country != null ->
+                                recipesRepository.searchRecipesByCountry(source, country, searchQuery)
+                            hasQuery ->
+                                recipesRepository.searchRecipes(source, searchQuery)
+                            country != null ->
+                                recipesRepository.getRecipesByCountry(source, country, sort.key)
+                            else ->
+                                recipesRepository.getRecipesBySourceSorted(source, sort.key)
+                        }
+                    }
+                    hasQuery -> {
+                        // 🆕 Глобальный поиск по «Моим рецептам»
+                        when {
+                            country != null ->
+                                recipesRepository.searchAllUserRecipesByCountry(searchQuery, country)
+                            else ->
+                                recipesRepository.searchAllUserRecipes(searchQuery)
                         }
                     }
                     folderId != null -> {
                         when {
-                            hasQuery && country != null ->
-                                recipesRepository.searchInFolderByCountry(folderId, country, searchQuery)
-                            hasQuery ->
-                                recipesRepository.searchInFolder(folderId, searchQuery)
                             country != null ->
                                 recipesRepository.getRecipesInFolderByCountry(folderId, country, sort.key)
                             else ->
@@ -192,10 +205,6 @@ class RecipeViewModel(application: Application) : AndroidViewModel(application) 
                     else -> {
                         // Корень «Моих рецептов»
                         when {
-                            hasQuery && country != null ->
-                                recipesRepository.searchRootRecipesByCountry(source, country, searchQuery)
-                            hasQuery ->
-                                db.recipeDao().searchAllUserRecipes(searchQuery)
                             country != null ->
                                 recipesRepository.getRootRecipesByCountry(source, country, sort.key)
                             else ->
@@ -466,17 +475,6 @@ class RecipeViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
-    // ============================================================
-    // 🆕 v23.4.9 (27.11.2026): ДЕКРЕМЕНТ СЧЁТЧИКОВ (отмена долгого нажатия)
-    //
-    // Вызывается при долгом нажатии на кнопку 👍/👎/🍳.
-    // Защита от ухода в минус реализована в SQL (MAX(0, value - 1))
-    // на уровне DAO, поэтому здесь просто вызываем репозиторий.
-    // ============================================================
-
-    /**
-     * 🆕 -1 к лайкам (отмена долгого нажатия).
-     */
     fun decrementLikes(recipeId: String) {
         viewModelScope.launch {
             try {
@@ -492,9 +490,6 @@ class RecipeViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
-    /**
-     * 🆕 -1 к дизлайкам (отмена долгого нажатия).
-     */
     fun decrementDislikes(recipeId: String) {
         viewModelScope.launch {
             try {
@@ -510,9 +505,6 @@ class RecipeViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
-    /**
-     * 🆕 -1 к счётчику приготовлений (отмена долгого нажатия).
-     */
     fun decrementCookedCount(recipeId: String) {
         viewModelScope.launch {
             try {
