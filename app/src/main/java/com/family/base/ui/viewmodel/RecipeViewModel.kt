@@ -50,7 +50,6 @@ class RecipeViewModel(application: Application) : AndroidViewModel(application) 
     // 🆕 v23.4.9 (27.11.2026): флаг — пользователь уже явно выбрал сортировку.
     // Пока false, кнопка btnSort показывает "🔽 Сортировка",
     // после явного выбора в PopupMenu — displayName выбранного типа.
-    // (имя isSortExplicitlySelected — чтобы не конфликтовать с публичным LiveData userSelectedSort)
     private var isSortExplicitlySelected: Boolean = false
 
     // 🆕 v23.4.9: фильтр по стране кухни (null = не выбран, показываем все)
@@ -222,6 +221,17 @@ class RecipeViewModel(application: Application) : AndroidViewModel(application) 
                         recipesList
                     }
 
+                // 🆕 v23.4.9 (28.11.2026): ПУТИ К ПАПКАМ ДЛЯ РЕЗУЛЬТАТОВ ПОИСКА.
+                // Показываем путь только в результатах поиска (source == user) и
+                // только если рецепт лежит не в текущем контексте.
+                // Формат: "Супы / Первые блюда" (без "Корень"),
+                // для рецепта в корне — "Корень".
+                val folderPathById: Map<String, String> = if (hasQuery && !isAi) {
+                    buildFolderPathMap()
+                } else {
+                    emptyMap()
+                }
+
                 // 4. Подстановка локального файла первого фото
                 val appContext = getApplication<Application>()
                 val listItems: List<RecipeAdapter.RecipeListItem> = sortedRecipes.map { recipe ->
@@ -242,7 +252,30 @@ class RecipeViewModel(application: Application) : AndroidViewModel(application) 
                         )
                         null
                     }
-                    RecipeAdapter.RecipeListItem(recipe = recipe, photoFile = photoFile)
+
+                    // 🆕 v23.4.9 (28.11.2026): путь к папке (только в результатах поиска,
+                    // и только если рецепт не в текущем контексте).
+                    val recipeFolderPath: String? = if (hasQuery && !isAi) {
+                        if (recipe.folderId == null) {
+                            // Рецепт в корне. Показываем "Корень" только если мы не в корне.
+                            if (folderId != null) "Корень" else null
+                        } else {
+                            if (recipe.folderId == folderId) {
+                                // Рецепт в текущей папке — путь не нужен.
+                                null
+                            } else {
+                                folderPathById[recipe.folderId]
+                            }
+                        }
+                    } else {
+                        null
+                    }
+
+                    RecipeAdapter.RecipeListItem(
+                        recipe = recipe,
+                        photoFile = photoFile,
+                        folderPath = recipeFolderPath
+                    )
                 }
 
                 // 5. Имя текущей папки
@@ -262,6 +295,7 @@ class RecipeViewModel(application: Application) : AndroidViewModel(application) 
                     "loadContent: source=$source, folderId=$folderId, query='$searchQuery', " +
                         "sortType=${sort.key}, country=$country, folders=${foldersList.size}, " +
                         "recipes=${listItems.size}, withPhoto=${listItems.count { it.photoFile != null }}, " +
+                        "withPath=${listItems.count { it.folderPath != null }}, " +
                         "counts=${counts.size}"
                 )
 
@@ -280,6 +314,37 @@ class RecipeViewModel(application: Application) : AndroidViewModel(application) 
             } finally {
                 _isLoading.value = false
             }
+        }
+    }
+
+    /**
+     * 🆕 v23.4.9 (28.11.2026): карта "id папки → путь без 'Корень'".
+     * Используется для показа пути в результатах глобального поиска.
+     * Путь строится один раз за loadContent(): грузим все живые папки,
+     * строим map id → entity, для каждой папки поднимаемся вверх по parentId.
+     */
+    private suspend fun buildFolderPathMap(): Map<String, String> {
+        return try {
+            val allFolders = recipesRepository.getAllFolders()
+            if (allFolders.isEmpty()) return emptyMap()
+            val byId: Map<String, RecipeFolderEntity> = allFolders.associateBy { it.id }
+            val result = HashMap<String, String>(allFolders.size)
+            for (folder in allFolders) {
+                val parts = ArrayList<String>()
+                var current: RecipeFolderEntity? = folder
+                var safety = 0
+                while (current != null && safety < 100) {
+                    parts.add(0, current.name)
+                    val parentId: String? = current.parentId
+                    current = if (parentId != null) byId[parentId] else null
+                    safety++
+                }
+                result[folder.id] = parts.joinToString(" / ")
+            }
+            result
+        } catch (e: Exception) {
+            Logger.log(TAG, "buildFolderPathMap ERROR: ${e.message}", e)
+            emptyMap()
         }
     }
 
