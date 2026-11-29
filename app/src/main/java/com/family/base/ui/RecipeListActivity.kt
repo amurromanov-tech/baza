@@ -133,6 +133,7 @@ class RecipeListActivity : AppCompatActivity() {
         setupCountryFilterChip()
         setupEmptyState()
         setupFabs()
+        setupSwipeRefresh()
         setupBackHandler()
         observeViewModel()
         viewModel.loadContent()
@@ -204,6 +205,17 @@ class RecipeListActivity : AppCompatActivity() {
         )
         binding.rvRecipes.layoutManager = LinearLayoutManager(this)
         binding.rvRecipes.adapter = adapter
+    }
+
+    /**
+     * 🆕 v23.4.9 (28.11.2026): свайп вниз по списку — обновить данные из БД.
+     * Индикатор гасится в observer isLoading (когда loadContent() завершится).
+     */
+    private fun setupSwipeRefresh() {
+        binding.swipeRefreshList.setOnRefreshListener {
+            Logger.log(TAG, "swipeRefreshList: user pulled to refresh")
+            viewModel.loadContent()
+        }
     }
 
     private fun openRecipeDetail(recipeId: String) {
@@ -904,6 +916,11 @@ class RecipeListActivity : AppCompatActivity() {
         viewModel.isLoading.observe(this) { loading ->
             Logger.log(TAG, "isLoading: $loading")
             updateUiState(isEmpty = viewModel.isEmpty.value ?: true)
+            // 🆕 v23.4.9 (28.11.2026): гасим индикатор свайпа, когда loadContent() завершился.
+            if (!loading && binding.swipeRefreshList.isRefreshing) {
+                binding.swipeRefreshList.isRefreshing = false
+                Logger.log(TAG, "isLoading observer: swipeRefreshList.isRefreshing = false")
+            }
         }
         viewModel.generatedAiRecipe.observe(this) { recipeText ->
             if (!recipeText.isNullOrBlank()) {
