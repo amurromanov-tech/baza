@@ -43,7 +43,9 @@ class RecipeCatalogAdapter(
 
         data class Recipe(
             val recipe: RecipeEntity,
-            val photoFile: java.io.File?
+            val photoFile: java.io.File?,
+            // 🆕 v23.4.9 (28.11.2026): путь к папке (только в результатах поиска)
+            val folderPath: String? = null
         ) : RecipeCatalogItem()
     }
 
@@ -86,7 +88,8 @@ class RecipeCatalogAdapter(
                             old.recipe.dislikes == new.recipe.dislikes &&
                             old.recipe.cookedCount == new.recipe.cookedCount &&
                             old.recipe.updatedAt == new.recipe.updatedAt &&
-                            old.photoFile?.absolutePath == new.photoFile?.absolutePath
+                            old.photoFile?.absolutePath == new.photoFile?.absolutePath &&
+                            old.folderPath == new.folderPath   // 🆕 v23.4.9 (28.11.2026)
                     else -> false
                 }
             }
@@ -153,6 +156,8 @@ class RecipeCatalogAdapter(
         private val tvRecipeTitle: TextView = view.findViewById(R.id.tvRecipeTitle)
         // 🆕 v23.4.9: страна кухни
         private val tvRecipeCountry: TextView = view.findViewById(R.id.tvRecipeCountry)
+        // 🆕 v23.4.9 (28.11.2026): путь к папке (только в результатах поиска)
+        private val tvRecipeFolderPath: TextView = view.findViewById(R.id.tvRecipeFolderPath)
         private val tvRecipeDescription: TextView = view.findViewById(R.id.tvRecipeDescription)
         private val tvRecipeMeta: TextView = view.findViewById(R.id.tvRecipeMeta)
         // 🆕 v23.4.9: кнопки лайк/дизлайк/приготовлено
@@ -187,6 +192,15 @@ class RecipeCatalogAdapter(
             } else {
                 tvRecipeCountry.visibility = View.VISIBLE
                 tvRecipeCountry.text = "🌍 $country"
+            }
+
+            // 🆕 v23.4.9 (28.11.2026): путь к папке (только в результатах поиска)
+            val folderPath = item.folderPath
+            if (folderPath.isNullOrBlank()) {
+                tvRecipeFolderPath.visibility = View.GONE
+            } else {
+                tvRecipeFolderPath.visibility = View.VISIBLE
+                tvRecipeFolderPath.text = "📁 $folderPath"
             }
 
             val desc = recipe.description
@@ -260,15 +274,11 @@ class RecipeCatalogAdapter(
 }
 
 // ============================================================
-// 🆕 v23.4.9 (27.11.2026) — кухня мира + рейтинг + отмена долгим нажатием
+// 🆕 v23.4.9 (28.11.2026) — путь к папке в результатах поиска
 // Изменения:
-//   - Добавлены 3 новых колбэка в конструктор (с дефолтами = {}):
-//     * onLongLikeClick(recipe) — долгое нажатие на 👍 (отмена, -1)
-//     * onLongDislikeClick(recipe) — долгое нажатие на 👎 (отмена, -1)
-//     * onLongCookedClick(recipe) — долгое нажатие на 🍳 (отмена, -1)
-//   - В RecipeViewHolder добавлены setOnLongClickListener на btnLike/btnDislike/btnCooked
-//   - Haptic feedback LONG_PRESS для долгих нажатий (отличается от VIRTUAL_KEY для коротких)
-//   - Возврат true в onLongClickListener предотвращает всплытие события к itemView
-//   - Защита от многократного срабатывания: стандартное поведение Android —
-//     одно долгое нажатие = одно срабатывание. Отпустил палец → новое долгое = ещё -1.
+//   - В RecipeCatalogItem.Recipe добавлено поле folderPath: String? = null
+//   - В RecipeViewHolder добавлено tvRecipeFolderPath (id из item_recipe.xml)
+//   - В bind() показываем/скрываем путь: "📁 $path" или GONE
+//   - В DiffUtil.areContentsTheSame учтён folderPath (иначе при перемещении
+//     рецепта между папками карточка в поиске не обновится)
 // ============================================================
