@@ -97,6 +97,12 @@ class RecipeDetailActivity : AppCompatActivity() {
         // 🆕 Настраиваем RecyclerView сразу (до загрузки данных).
         setupMediaGrid()
 
+        // 🆕 v23.4.9 (28.11.2026): свайп вниз — обновить рецепт.
+        binding.swipeRefresh.setOnRefreshListener {
+            Logger.log(TAG, "swipeRefresh: user pulled to refresh")
+            loadRecipe()
+        }
+
         setupToolbar()
         setupButtons()
         loadRecipe()
@@ -269,12 +275,16 @@ class RecipeDetailActivity : AppCompatActivity() {
             }
             if (loaded == null) {
                 Toast.makeText(this@RecipeDetailActivity, "Рецепт не найден", Toast.LENGTH_SHORT).show()
+                // 🆕 v23.4.9 (28.11.2026): скрываем индикатор свайпа и в этой ветке
+                binding.swipeRefresh.isRefreshing = false
                 finishWithResultIfChanged()
                 return@launch
             }
             recipe = loaded
             bindRecipe(loaded)
             loadMedia()
+            // 🆕 v23.4.9 (28.11.2026): скрываем индикатор свайпа после обновления
+            binding.swipeRefresh.isRefreshing = false
         }
     }
 
