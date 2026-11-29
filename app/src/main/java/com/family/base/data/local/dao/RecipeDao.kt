@@ -47,7 +47,7 @@ interface RecipeDao {
 
     /**
      * 🆕 Глубокий поиск по ВСЕМ рецептам source = 'user' (включая лежащие в папках).
-     * Для поиска в корне «Моих рецептов» — чтобы находились рецепты
+     * Для поиска из любого места «Моих рецептов» — чтобы находились рецепты
      * на любой глубине вложенности.
      */
     @Query("""
@@ -61,6 +61,24 @@ interface RecipeDao {
         ORDER BY createdAt DESC
     """)
     suspend fun searchAllUserRecipes(query: String): List<RecipeEntity>
+
+    /**
+     * 🆕 v23.4.9 (28.11.2026): глобальный поиск по «Моим рецептам» с фильтром по стране.
+     * Ищет по всем рецептам source = 'user' на любой глубине вложенности,
+     * у которых cuisineCountry = :country.
+     */
+    @Query("""
+        SELECT * FROM recipes
+        WHERE source = 'user'
+          AND cuisineCountry = :country
+          AND isDeleted = 0
+          AND (
+              title LIKE '%' || :query || '%' COLLATE NOCASE
+              OR (description IS NOT NULL AND description LIKE '%' || :query || '%' COLLATE NOCASE)
+          )
+        ORDER BY createdAt DESC
+    """)
+    suspend fun searchAllUserRecipesByCountry(query: String, country: String): List<RecipeEntity>
 
     @Query("SELECT * FROM recipes WHERE id = :id")
     suspend fun getRecipeById(id: String): RecipeEntity?
@@ -219,31 +237,6 @@ interface RecipeDao {
     suspend fun getRootRecipesAlphabetical(source: String): List<RecipeEntity>
 
     @Query("""
-        SELECT * FROM recipes
-        WHERE source = :source
-          AND folderId IS NULL
-          AND isDeleted = 0
-          AND (
-              title LIKE '%' || :query || '%' COLLATE NOCASE
-              OR (description IS NOT NULL AND description LIKE '%' || :query || '%' COLLATE NOCASE)
-          )
-        ORDER BY createdAt DESC
-    """)
-    suspend fun searchRootRecipes(source: String, query: String): List<RecipeEntity>
-
-    @Query("""
-        SELECT * FROM recipes
-        WHERE folderId = :folderId
-          AND isDeleted = 0
-          AND (
-              title LIKE '%' || :query || '%' COLLATE NOCASE
-              OR (description IS NOT NULL AND description LIKE '%' || :query || '%' COLLATE NOCASE)
-          )
-        ORDER BY createdAt DESC
-    """)
-    suspend fun searchInFolder(folderId: String, query: String): List<RecipeEntity>
-
-    @Query("""
         SELECT COUNT(*) FROM recipes
         WHERE folderId = :folderId AND isDeleted = 0
     """)
@@ -342,19 +335,6 @@ interface RecipeDao {
     suspend fun getByFolderAndCountryByPopularity(folderId: String, country: String): List<RecipeEntity>
 
     @Query("""
-        SELECT * FROM recipes
-        WHERE folderId = :folderId
-          AND cuisineCountry = :country
-          AND isDeleted = 0
-          AND (
-              title LIKE '%' || :query || '%' COLLATE NOCASE
-              OR (description IS NOT NULL AND description LIKE '%' || :query || '%' COLLATE NOCASE)
-          )
-        ORDER BY createdAt DESC
-    """)
-    suspend fun searchInFolderByCountry(folderId: String, country: String, query: String): List<RecipeEntity>
-
-    @Query("""
         SELECT cuisineCountry AS country, COUNT(*) AS count
         FROM recipes
         WHERE folderId = :folderId
@@ -449,20 +429,6 @@ interface RecipeDao {
     suspend fun getRootRecipesByCountryByPopularity(source: String, country: String): List<RecipeEntity>
 
     @Query("""
-        SELECT * FROM recipes
-        WHERE source = :source
-          AND folderId IS NULL
-          AND cuisineCountry = :country
-          AND isDeleted = 0
-          AND (
-              title LIKE '%' || :query || '%' COLLATE NOCASE
-              OR (description IS NOT NULL AND description LIKE '%' || :query || '%' COLLATE NOCASE)
-          )
-        ORDER BY createdAt DESC
-    """)
-    suspend fun searchRootRecipesByCountry(source: String, country: String, query: String): List<RecipeEntity>
-
-    @Query("""
         SELECT cuisineCountry AS country, COUNT(*) AS count
         FROM recipes
         WHERE source = :source
@@ -537,16 +503,8 @@ interface RecipeDao {
 
     // ============================================================
     // 🆕 v23.4.9 (27.11.2026): ДЕКРЕМЕНТ СЧЁТЧИКОВ (отмена долгого нажатия)
-    //
-    // Защита от ухода в минус: MAX(0, value - 1).
-    // Даже если счётчик уже 0, он останется 0, а не станет -1.
-    // Используется для отмены случайного лайка/дизлайка/приготовлено.
     // ============================================================
 
-    /**
-     * 🆕 -1 к лайкам (отмена долгого нажатия).
-     * Защита от ухода в минус: MAX(0, likes - 1).
-     */
     @Query("""
         UPDATE recipes SET
             likes = MAX(0, likes - 1),
@@ -557,10 +515,6 @@ interface RecipeDao {
     """)
     suspend fun decrementLikes(recipeId: String, date: Long, user: String?)
 
-    /**
-     * 🆕 -1 к дизлайкам (отмена долгого нажатия).
-     * Защита от ухода в минус: MAX(0, dislikes - 1).
-     */
     @Query("""
         UPDATE recipes SET
             dislikes = MAX(0, dislikes - 1),
@@ -571,10 +525,6 @@ interface RecipeDao {
     """)
     suspend fun decrementDislikes(recipeId: String, date: Long, user: String?)
 
-    /**
-     * 🆕 -1 к счётчику приготовлений (отмена долгого нажатия).
-     * Защита от ухода в минус: MAX(0, cookedCount - 1).
-     */
     @Query("""
         UPDATE recipes SET
             cookedCount = MAX(0, cookedCount - 1),
@@ -625,12 +575,3 @@ interface RecipeDao {
     @Query("DELETE FROM recipes WHERE id IN (:ids)")
     suspend fun hardDeleteConfirmedRecipes(ids: List<String>)
 }
-
-// ============================================================
-// 🆕 v23.4.9 (27.11.2026) — отмена долгим нажатием
-// Добавлены методы декремента счётчиков:
-//   - decrementLikes    (MAX(0, likes - 1))
-//   - decrementDislikes (MAX(0, dislikes - 1))
-//   - decrementCookedCount (MAX(0, cookedCount - 1))
-// Защита от ухода в минус через SQL-функцию MAX().
-// ============================================================
