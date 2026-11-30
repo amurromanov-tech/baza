@@ -64,6 +64,16 @@ class RecipeListActivity : AppCompatActivity() {
      */
     private var pendingScrollToTop = false
 
+    /**
+     * 🆕 v23.4.9 (30.11.2026): переход в папку рецепта после возврата из карточки.
+     * Если рецепт открыт из результатов глобального поиска и лежит не в текущей
+     * папке — при возврате переходим в его папку (или в корень, если folderId == null).
+     * - hasPendingFolderNavigation == true → при возврате делаем переход.
+     * - pendingFolderAfterDetail == null при этом → goToRoot(), иначе openFolder(id).
+     */
+    private var pendingFolderAfterDetail: String? = null
+    private var hasPendingFolderNavigation: Boolean = false
+
     private val editLauncher = registerForActivityResult(
         ActivityResultContracts.StartActivityForResult()
     ) { result ->
@@ -78,7 +88,36 @@ class RecipeListActivity : AppCompatActivity() {
             RecipeDetailActivity.EXTRA_RESULT_CHANGED,
             false
         ) ?: false
-        Logger.log(TAG, "detailLauncher result: code=${result.resultCode}, changed=$changed")
+        Logger.log(
+            TAG,
+            "detailLauncher result: code=${result.resultCode}, changed=$changed, " +
+                "hasPendingFolderNavigation=$hasPendingFolderNavigation, " +
+                "pendingFolderAfterDetail=$pendingFolderAfterDetail"
+        )
+
+        // 🆕 v23.4.9 (30.11.2026): если рецепт был открыт из результатов поиска
+        // и лежит не в текущей папке — при возврате переходим в его папку.
+        if (hasPendingFolderNavigation) {
+            val target = pendingFolderAfterDetail
+            hasPendingFolderNavigation = false
+            pendingFolderAfterDetail = null
+
+            // Сброс поиска перед переходом — чтобы в новой папке не висел фильтр.
+            searchRunnable?.let { binding.root.removeCallbacks(it) }
+            searchVisible = false
+            binding.searchLayout.visibility = View.GONE
+            binding.etSearch.setText("")
+            hideKeyboard()
+
+            if (target == null) {
+                Logger.log(TAG, "detailLauncher: navigate to root after search detail")
+                viewModel.goToRoot()
+            } else {
+                Logger.log(TAG, "detailLauncher: navigate to folder $target after search detail")
+                viewModel.openFolder(target)
+            }
+            return@registerForActivityResult
+        }
 
         // 🆕 v23.4.9 (28.11.2026): если поиск был активен — при возврате из карточки
         // рецепта сбрасываем его и скрываем строку поиска. Лупа остаётся в тулбаре:
@@ -167,8 +206,10 @@ class RecipeListActivity : AppCompatActivity() {
                 viewModel.openFolder(folder.id)
             },
             onRecipeClick = { recipe ->
-                Logger.log(TAG, "recipe clicked: id=${recipe.id}, title='${recipe.title}'")
-                openRecipeDetail(recipe.id)
+                Logger.log(TAG, "recipe clicked: id=${recipe.id}, title='${recipe.title}', folderId=${recipe.folderId}")
+                // 🆕 v23.4.9 (30.11.2026): передаём folderId, чтобы при возврате
+                // из карточки можно было перейти в папку рецепта (если открыт из поиска).
+                openRecipeDetail(recipe.id, recipe.folderId)
             },
             onFolderLongClick = { folder ->
                 Logger.log(TAG, "folder longClicked: id=${folder.id}, name='${folder.name}'")
@@ -218,7 +259,31 @@ class RecipeListActivity : AppCompatActivity() {
         }
     }
 
-    private fun openRecipeDetail(recipeId: String) {
+    /**
+     * 🆕 v23.4.9 (30.11.2026): открытие карточки рецепта с учётом контекста поиска.
+     *
+     * Если поиск активен и рецепт лежит не в текущей папке — запоминаем его папку,
+     * чтобы при возврате из карточки перейти туда (вариант A: переход при возврате).
+     * Если рецепт в корне (folderId == null) — при возврате goToRoot().
+     * Если поиск не активен — обычное поведение (переход не нужен).
+     */
+    private fun openRecipeDetail(recipeId: String, recipeFolderId: String?) {
+        val searchActive = searchVisible || viewModel.getSearchQuery().isNotBlank()
+        val currentFolderId = viewModel.currentFolderIdLive.value
+
+        if (searchActive && recipeFolderId != currentFolderId) {
+            hasPendingFolderNavigation = true
+            pendingFolderAfterDetail = recipeFolderId
+            Logger.log(
+                TAG,
+                "openRecipeDetail: search active, will navigate to folder " +
+                    "${recipeFolderId ?: "<root>"} after detail"
+            )
+        } else {
+            hasPendingFolderNavigation = false
+            pendingFolderAfterDetail = null
+        }
+
         val intent = Intent(this, RecipeDetailActivity::class.java).apply {
             putExtra(RecipeDetailActivity.EXTRA_RECIPE_ID, recipeId)
         }
