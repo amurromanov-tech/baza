@@ -232,29 +232,15 @@ class RecipeViewModel(application: Application) : AndroidViewModel(application) 
                     emptyMap()
                 }
 
-                // 4. Подстановка локального файла первого фото
+                // 4. Подстановка локального файла превью.
+                // 🆕 v23.4.9 (30.11.2026): приоритет фото.
+                //   - если у рецепта есть хоть одно фото — берём первое фото;
+                //   - иначе берём первое видео и его превью (thumbnailUrl);
+                //   - если ни фото, ни превью видео нет — photoFile = null
+                //     (в адаптере покажется ic_item_default).
                 val appContext = getApplication<Application>()
                 val listItems: List<RecipeAdapter.RecipeListItem> = sortedRecipes.map { recipe ->
-                    val photoFile: File? = try {
-                        val firstPhoto = recipesRepository.getPhotos(recipe.id).firstOrNull()
-                        val name = firstPhoto?.imageUrl
-                        if (!name.isNullOrBlank()) {
-                            val f = ImageUtils.getRecipeMediaFile(appContext, recipe.id, name)
-                            if (f.exists()) f else null
-                        } else {
-                            null
-                        }
-                    } catch (e: Exception) {
-                        Logger.log(
-                            TAG,
-                            "loadContent: photoFile error for ${recipe.id}: ${e.message}",
-                            e
-                        )
-                        null
-                    }
-
-                    // 🆕 v23.4.9 (28.11.2026): путь к папке (только в результатах поиска,
-                    // и только если рецепт не в текущем контексте).
+                    val photoFile: File? = loadPreviewFile(appContext, recipe.id)
                     val recipeFolderPath: String? = if (hasQuery && !isAi) {
                         if (recipe.folderId == null) {
                             // Рецепт в корне. Показываем "Корень" только если мы не в корне.
@@ -314,6 +300,43 @@ class RecipeViewModel(application: Application) : AndroidViewModel(application) 
             } finally {
                 _isLoading.value = false
             }
+        }
+    }
+
+    /**
+     * 🆕 v23.4.9 (30.11.2026): файл-превью для карточки рецепта.
+     *
+     * Приоритет:
+     *   1. Первое фото рецепта (getPhotos → firstOrNull) → getRecipeMediaFile.
+     *   2. Если фото нет — первое видео (getVideos → firstOrNull) → его превью
+     *      (thumbnailUrl) → getRecipeThumbFile.
+     *   3. Если ни фото, ни превью видео — null (в адаптере ic_item_default).
+     */
+    private suspend fun loadPreviewFile(appContext: Application, recipeId: String): File? {
+        return try {
+            // 1. Пробуем фото
+            val photos = recipesRepository.getPhotos(recipeId)
+            val firstPhotoName = photos.firstOrNull()?.imageUrl
+            if (!firstPhotoName.isNullOrBlank()) {
+                val f = ImageUtils.getRecipeMediaFile(appContext, recipeId, firstPhotoName)
+                if (f.exists()) {
+                    return f
+                }
+            }
+            // 2. Фото нет — пробуем превью первого видео
+            val videos = recipesRepository.getVideos(recipeId)
+            val firstVideoThumb = videos.firstOrNull()?.thumbnailUrl
+            if (!firstVideoThumb.isNullOrBlank()) {
+                val f = ImageUtils.getRecipeThumbFile(appContext, recipeId, firstVideoThumb)
+                if (f.exists()) {
+                    return f
+                }
+            }
+            // 3. Ничего нет
+            null
+        } catch (e: Exception) {
+            Logger.log(TAG, "loadPreviewFile error for $recipeId: ${e.message}", e)
+            null
         }
     }
 
