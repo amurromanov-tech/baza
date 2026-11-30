@@ -974,7 +974,9 @@ class RecipeListActivity : AppCompatActivity() {
             list.add(
                 RecipeCatalogAdapter.RecipeCatalogItem.Recipe(
                     recipe = item.recipe,
-                    photoFile = item.photoFile
+                    photoFile = item.photoFile,
+                    // 🆕 v23.4.9 (28.11.2026): путь к папке (только в результатах поиска)
+                    folderPath = item.folderPath
                 )
             )
         }
