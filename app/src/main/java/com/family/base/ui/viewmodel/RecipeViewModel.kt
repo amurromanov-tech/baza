@@ -475,19 +475,24 @@ class RecipeViewModel(application: Application) : AndroidViewModel(application) 
     // 🆕 v23.4.9: ФИЛЬТР ПО СТРАНЕ КУХНИ
     // ============================================================
 
+    /**
+     * 🆕 v23.4.9 (01.12.2026): список стран для BottomSheet «По странам».
+     *
+     * Для source == user — ВСЕГДА глобальный список по всем «Моим рецептам»
+     * (все папки на любой глубине), чтобы фильтр работал из любого места:
+     * из папки, из подпапки, из корня.
+     * Для source == ai — как раньше (список стран у рецептов ИИ).
+     */
     fun loadCountries() {
         viewModelScope.launch {
             try {
-                val folderId = currentFolderId
                 val rows: List<CountryCountRow> = when {
                     source == RecipeEntity.SOURCE_AI ->
                         recipesRepository.getDistinctCountriesWithCount(source)
-                    folderId != null ->
-                        recipesRepository.getDistinctCountriesWithCountInFolder(folderId)
                     else ->
-                        recipesRepository.getDistinctCountriesWithCountInRoot(source)
+                        recipesRepository.getAllUserDistinctCountriesWithCount()
                 }
-                Logger.log(TAG, "loadCountries: count=${rows.size}")
+                Logger.log(TAG, "loadCountries: source=$source, count=${rows.size}")
                 _countries.value = rows
             } catch (e: Exception) {
                 Logger.log(TAG, "loadCountries ERROR: ${e.message}", e)
