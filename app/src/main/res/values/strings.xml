@@ -6,7 +6,6 @@
     <string name="go_up">Level up</string>
     <string name="settings">Settings</string>
     <string name="item_icon">Item icon</string>
-
     <!-- ===== НАСТРОЙКИ: ТЕМА ===== -->
     <string name="settings_title">⚙️ Настройки приложения</string>
     <string name="settings_section_appearance">ВНЕШНИЙ ВИД</string>
@@ -14,11 +13,9 @@
     <string name="settings_theme_dark">🌙 Тёмная тема</string>
     <string name="settings_theme_system">⚙️ Как в системе</string>
     <string name="settings_theme_hint">Выберите оформление приложения. «Как в системе» автоматически переключается вместе с настройками Android.</string>
-
     <!-- 🆕 v14.1.0: напоминания -->
     <string name="reminder_channel_name">Напоминания о делах</string>
     <string name="reminder_channel_description">Ежедневные напоминания о домашних делах</string>
-
     <!-- 🆕 v20.2.3: окно «На сегодня» при запуске -->
     <string name="today_dialog_title">📅 На сегодня</string>
     <string name="today_dialog_empty_emoji">🌿</string>
@@ -28,67 +25,53 @@
     <string name="today_dialog_open_tasks_empty">Всё равно открыть дела →</string>
     <string name="today_dialog_close">Закрыть</string>
     <string name="today_dialog_overdue_badge">Просрочено</string>
-
     <!-- 🆕 v20.3.4: меню «🏠 Домашние дела» по долгому тапу -->
     <string name="home_tasks_menu_title">🏠 Домашние дела</string>
     <string name="home_tasks_menu_show_today">📅 Показать сводку на сегодня</string>
     <string name="home_tasks_menu_settings">⚙️ Настройки напоминаний</string>
     <string name="home_tasks_menu_cancel">Отмена</string>
-
     <!-- ============================================================ -->
     <!-- 🆕 v20.4.9: ГАЛЕРЕЯ (папка «🖼️ Галерея» → /Романовы на Диске) -->
     <!-- ============================================================ -->
-
     <!-- Заголовок и навигация -->
     <string name="gallery_title">🖼️ Галерея</string>
     <string name="gallery_refresh">Обновить</string>
     <string name="gallery_back">Назад</string>
-
     <!-- Карточка элемента -->
     <string name="gallery_thumb_desc">Миниатюра фото</string>
     <string name="gallery_video_badge">▶️ AVI</string>
     <string name="gallery_folder_badge">📁</string>
-
     <!-- Пустое состояние -->
     <string name="gallery_empty_emoji">🖼️</string>
     <string name="gallery_empty_title">Здесь пока нет фото</string>
     <string name="gallery_empty_subtitle">Загляните в другую папку или обновите</string>
-
     <!-- Ошибка -->
     <string name="gallery_error_emoji">⚠️</string>
     <string name="gallery_error_title">Не удалось загрузить галерею</string>
-
     <!-- Кнопки -->
     <string name="gallery_retry">Повторить</string>
-
     <!-- Toast (Шаг 1) -->
     <string name="gallery_video_soon">Видео будет в следующей версии</string>
     <string name="gallery_load_error">Ошибка загрузки: %1$s</string>
-
     <!-- ============================================================ -->
     <!-- 🆕 v20.5.12 (Шаг 2): СОХРАНЕНИЕ / ПОДЕЛИТЬСЯ / ИНФОРМАЦИЯ -->
     <!-- ============================================================ -->
-
     <string name="gallery_save">💾 Сохранить</string>
     <string name="gallery_save_ok">Сохранено в галерею: Pictures/%1$s</string>
     <string name="gallery_save_error">Не удалось сохранить фото</string>
     <string name="gallery_save_permission_denied">Нет разрешения на запись в галерею</string>
-
     <string name="gallery_share">🔗 Поделиться</string>
     <string name="gallery_link_unavailable">Ссылка недоступна</string>
     <string name="gallery_share_error">Не удалось поделиться фото</string>
-
     <string name="gallery_info_title">ℹ️ Информация</string>
     <string name="gallery_info_name">Имя файла</string>
     <string name="gallery_info_path">Путь на Диске</string>
     <string name="gallery_info_size">Размер</string>
     <string name="gallery_info_date">Дата создания</string>
     <string name="gallery_close">Закрыть</string>
-
     <!-- ============================================================ -->
     <!-- 🆕 v20.5.14: ВИДЕО (ExoPlayer + fallback на внешний плеер) -->
     <!-- ============================================================ -->
-
     <string name="video_title">🎬 Видео</string>
     <string name="video_loading">Загрузка видео…</string>
     <string name="video_error">Не удалось воспроизвести видео</string>
@@ -98,31 +81,46 @@
     <string name="video_unsupported_format">Этот формат не поддерживается встроенным плеером</string>
     <string name="video_close">Закрыть</string>
     <string name="video_badge">▶️</string>
-
     <!-- 🆕 v20.5.15: сохранение видео -->
     <string name="video_save">💾 Сохранить видео</string>
     <string name="video_save_ok">Видео сохранено: Movies/%1$s</string>
     <string name="video_save_error">Не удалось сохранить видео</string>
     <string name="video_save_permission_denied">Нет разрешения на запись в галерею</string>
-
     <!-- ============================================================ -->
     <!-- 🆕 ЧЕКИ: ИСТОРИЯ И АВТОПОДСТАНОВКА (A + B + C) -->
     <!-- ============================================================ -->
-
     <!-- Бейдж в ReceiptItemsAdapter (позиция чека) -->
     <string name="receipt_match_badge_single">🔄 из истории</string>
     <string name="receipt_match_badge_multiple">🔄 %1$d варианта</string>
-
     <!-- Диалог выбора эталона (B) -->
     <string name="receipt_match_dialog_title">«%1$s»</string>
     <string name="receipt_match_dialog_message">Найдено в истории: %1$d. Выберите эталон:</string>
     <string name="receipt_match_create_new">➕ Создать новый (без шаблона)</string>
-
     <!-- Подсказка при подстановке (C) -->
     <string name="receipt_match_applied">Поля заполнены из «%1$s»</string>
-
     <!-- Диалог подтверждения «Добавить в Покупки» -->
     <string name="receipt_add_dialog_title">Добавить в Покупки?</string>
     <string name="receipt_add_dialog_message_with_matches">Чек от: %1$s\nПозиций: %2$d\nСовпадений в истории: %3$d\n\nДля позиций с совпадением поля будут заполнены автоматически. Если вариантов несколько — спрошу по очереди.\n\nБудет создана папка покупки в «🛒 Покупки».</string>
     <string name="receipt_add_dialog_message_no_matches">Чек от: %1$s\nПозиций: %2$d\n\nБудет создана папка покупки в «🛒 Покупки».</string>
+    <!-- ============================================================ -->
+    <!-- 🆕 v23.4.9: ФАЙЛОВЫЙ МЕНЕДЖЕР (ПК через ZeroTier/WebDAV) -->
+    <!-- ============================================================ -->
+    <!-- Заголовок и навигация -->
+    <string name="file_manager_title">📁 Файловый менеджер</string>
+    <string name="file_manager_refresh">Обновить</string>
+    <!-- Пустое состояние -->
+    <string name="file_manager_empty_emoji">📂</string>
+    <string name="file_manager_empty_title">Папка пуста</string>
+    <string name="file_manager_empty_subtitle">Добавьте файлы в E:\\BAZA-Sync\\FileManager на ПК</string>
+    <!-- Кнопки -->
+    <string name="file_manager_retry">Повторить</string>
+    <!-- Ошибка загрузки -->
+    <string name="file_manager_error_emoji">⚠️</string>
+    <string name="file_manager_error_title">Ошибка загрузки</string>
+    <string name="file_manager_load_error">Ошибка: %1$s</string>
+    <!-- Состояние «Нет подключения к ПК» (ZeroTier) -->
+    <string name="file_manager_vpn_error_emoji">🔌</string>
+    <string name="file_manager_vpn_error_title">Нет подключения к ПК</string>
+    <string name="file_manager_vpn_error_subtitle">Подключите ZeroTier для доступа к файлам</string>
+    <string name="file_manager_connect_zerotier">Подключить ZeroTier</string>
 </resources>
