@@ -1,0 +1,215 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+🆕 v23.4.9: экран файлового менеджера «📁 Файловый менеджер».
+Структура:
+- Toolbar: кнопка «Назад» (up), заголовок = имя текущей папки,
+  кнопка «Обновить» (pull-to-refresh тоже работает);
+- FrameLayout (контейнер для состояний):
+  - SwipeRefreshLayout: обёртка над RecyclerView, чтобы потянуть вниз
+    и обновить список;
+  - RecyclerView: LinearLayoutManager (простой список, не сетка);
+  - ProgressBar: индикатор загрузки (первая загрузка);
+  - Empty state: иконка + текст «Папка пуста»;
+  - Error state: иконка + текст ошибки + кнопка «Повторить»;
+  - VPN error state: иконка + текст «Нет подключения к ПК» +
+    кнопка «Подключить ZeroTier».
+M2-атрибуты (Theme.BAZA — Material 2).
+-->
+<LinearLayout
+    xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto"
+    xmlns:tools="http://schemas.android.com/tools"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:orientation="vertical">
+
+    <!-- Toolbar -->
+    <com.google.android.material.appbar.MaterialToolbar
+        android:id="@+id/toolbar"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:background="?attr/colorPrimary"
+        android:theme="@style/ThemeOverlay.MaterialComponents.Toolbar.Primary"
+        app:navigationIcon="?attr/homeAsUpIndicator"
+        app:title="@string/file_manager_title"
+        app:titleTextColor="@android:color/white">
+
+        <ImageButton
+            android:id="@+id/btnRefresh"
+            android:layout_width="48dp"
+            android:layout_height="48dp"
+            android:layout_gravity="end"
+            android:src="@drawable/ic_sync"
+            android:background="@drawable/btn_dark_circle"
+            android:contentDescription="@string/file_manager_refresh"
+            android:tint="?attr/colorControlNormal" />
+
+    </com.google.android.material.appbar.MaterialToolbar>
+
+    <!-- Контейнер с содержимым: список / пусто / загрузка / ошибка / нет VPN -->
+    <FrameLayout
+        android:layout_width="match_parent"
+        android:layout_height="0dp"
+        android:layout_weight="1">
+
+        <!-- Список файлов/папок с pull-to-refresh -->
+        <androidx.swiperefreshlayout.widget.SwipeRefreshLayout
+            android:id="@+id/swipeRefresh"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent">
+
+            <androidx.recyclerview.widget.RecyclerView
+                android:id="@+id/rvFiles"
+                android:layout_width="match_parent"
+                android:layout_height="match_parent"
+                android:clipToPadding="false"
+                android:paddingStart="8dp"
+                android:paddingEnd="8dp"
+                android:paddingTop="8dp"
+                android:paddingBottom="8dp"
+                android:scrollbars="vertical" />
+
+        </androidx.swiperefreshlayout.widget.SwipeRefreshLayout>
+
+        <!-- Индикатор загрузки (первая загрузка) -->
+        <ProgressBar
+            android:id="@+id/progressBar"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_gravity="center"
+            android:visibility="gone"
+            tools:visibility="visible" />
+
+        <!-- Пустое состояние -->
+        <LinearLayout
+            android:id="@+id/emptyState"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent"
+            android:orientation="vertical"
+            android:gravity="center"
+            android:padding="32dp"
+            android:visibility="gone"
+            tools:visibility="visible">
+
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="@string/file_manager_empty_emoji"
+                android:textSize="48sp" />
+
+            <TextView
+                android:id="@+id/tvEmptyTitle"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="12dp"
+                android:text="@string/file_manager_empty_title"
+                android:textSize="17sp"
+                android:textColor="?android:attr/textColorPrimary"
+                android:gravity="center" />
+
+            <TextView
+                android:id="@+id/tvEmptySubtitle"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="6dp"
+                android:text="@string/file_manager_empty_subtitle"
+                android:textSize="14sp"
+                android:textColor="?android:attr/textColorSecondary"
+                android:gravity="center" />
+
+            <Button
+                android:id="@+id/btnRetry"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="20dp"
+                android:text="@string/file_manager_retry"
+                android:visibility="gone"
+                tools:visibility="visible" />
+
+        </LinearLayout>
+
+        <!-- Состояние ошибки (загрузка упала, но список ещё пуст) -->
+        <LinearLayout
+            android:id="@+id/errorState"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent"
+            android:orientation="vertical"
+            android:gravity="center"
+            android:padding="32dp"
+            android:visibility="gone"
+            tools:visibility="visible">
+
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="@string/file_manager_error_emoji"
+                android:textSize="48sp" />
+
+            <TextView
+                android:id="@+id/tvErrorText"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="12dp"
+                android:text="@string/file_manager_error_title"
+                android:textSize="16sp"
+                android:textColor="?android:attr/textColorPrimary"
+                android:gravity="center" />
+
+            <Button
+                android:id="@+id/btnErrorRetry"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="20dp"
+                android:text="@string/file_manager_retry" />
+
+        </LinearLayout>
+
+        <!-- Состояние «Нет подключения к ПК» (ZeroTier не подключён) -->
+        <LinearLayout
+            android:id="@+id/vpnErrorState"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent"
+            android:orientation="vertical"
+            android:gravity="center"
+            android:padding="32dp"
+            android:visibility="gone"
+            tools:visibility="visible">
+
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="@string/file_manager_vpn_error_emoji"
+                android:textSize="48sp" />
+
+            <TextView
+                android:id="@+id/tvVpnErrorText"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="12dp"
+                android:text="@string/file_manager_vpn_error_title"
+                android:textSize="16sp"
+                android:textColor="?android:attr/textColorPrimary"
+                android:gravity="center" />
+
+            <TextView
+                android:id="@+id/tvVpnErrorSubtitle"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="6dp"
+                android:text="@string/file_manager_vpn_error_subtitle"
+                android:textSize="14sp"
+                android:textColor="?android:attr/textColorSecondary"
+                android:gravity="center" />
+
+            <Button
+                android:id="@+id/btnConnectZeroTier"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="20dp"
+                android:text="@string/file_manager_connect_zerotier" />
+
+        </LinearLayout>
+
+    </FrameLayout>
+
+</LinearLayout>
