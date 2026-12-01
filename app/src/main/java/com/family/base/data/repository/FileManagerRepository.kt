@@ -2,6 +2,7 @@ package com.family.base.data.repository
 
 import android.util.Base64
 import android.util.Xml
+import android.util.XmlPullParser
 import com.family.base.BaseApplication
 import com.family.base.Config
 import com.family.base.data.local.AppDatabase
@@ -142,10 +143,10 @@ class FileManagerRepository(
             val response = client.newCall(request).execute()
             
             if (!response.isSuccessful) {
-                Logger.log(TAG, "listAll: HTTP ${response.code()} for path=$path")
+                Logger.log(TAG, "listAll: HTTP ${response.code} for path=$path")
                 response.close()
                 return@withContext Result.failure(
-                    IllegalStateException("WebDAV вернул HTTP ${response.code()}")
+                    IllegalStateException("WebDAV вернул HTTP ${response.code}")
                 )
             }
             
@@ -182,21 +183,6 @@ class FileManagerRepository(
     
     /**
      * Парсит XML-ответ PROPFIND в список FileManagerItem.
-     * Формат ответа (упрощённо):
-     * <D:multistatus>
-     *   <D:response>
-     *     <D:href>/FileManager/file.txt</D:href>
-     *     <D:propstat>
-     *       <D:prop>
-     *         <D:displayname>file.txt</D:displayname>
-     *         <D:getcontentlength>12345</D:getcontentlength>
-     *         <D:getlastmodified>Mon, 01 Dec 2026 12:00:00 GMT</D:getlastmodified>
-     *         <D:resourcetype/>  (или <D:resourcetype><D:collection/></D:resourcetype> для папки)
-     *       </D:prop>
-     *     </D:propstat>
-     *   </D:response>
-     *   ...
-     * </D:multistatus>
      */
     private fun parsePropfindResponse(xml: String, parentPath: String): List<FileManagerItem> {
         val items = mutableListOf<FileManagerItem>()
@@ -347,7 +333,7 @@ class FileManagerRepository(
             val response = client.newCall(request).execute()
             
             if (!response.isSuccessful) {
-                Logger.log(TAG, "downloadFile: HTTP ${response.code()} for path=$path")
+                Logger.log(TAG, "downloadFile: HTTP ${response.code} for path=$path")
                 response.close()
                 return@withContext null
             }
