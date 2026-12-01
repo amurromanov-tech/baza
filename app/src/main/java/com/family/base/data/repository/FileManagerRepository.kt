@@ -2,7 +2,7 @@ package com.family.base.data.repository
 
 import android.util.Base64
 import android.util.Xml
-import android.util.XmlPullParser
+import org.xmlpull.v1.XmlPullParser
 import com.family.base.BaseApplication
 import com.family.base.Config
 import com.family.base.data.local.AppDatabase
