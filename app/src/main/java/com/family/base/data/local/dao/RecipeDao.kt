@@ -201,6 +201,23 @@ interface RecipeDao {
     """)
     suspend fun getAllDistinctCountriesWithCount(): List<CountryCountRow>
 
+    /**
+     * 🆕 v23.4.9 (01.12.2026): глобальный список стран по ВСЕМ «Моим рецептам»
+     * (source = 'user', все папки на любой глубине).
+     * Используется для BottomSheet «По странам» — чтобы фильтр работал
+     * из любого места: из папки, из подпапки, из корня.
+     */
+    @Query("""
+        SELECT cuisineCountry AS country, COUNT(*) AS count
+        FROM recipes
+        WHERE source = 'user'
+          AND isDeleted = 0
+          AND cuisineCountry != ''
+        GROUP BY cuisineCountry
+        ORDER BY count DESC, cuisineCountry COLLATE NOCASE ASC
+    """)
+    suspend fun getAllUserDistinctCountriesWithCount(): List<CountryCountRow>
+
     // ============================================================
     // ПАПКИ РЕЦЕПТОВ — ЧТЕНИЕ
     // ============================================================
