@@ -49,6 +49,11 @@ import javax.net.ssl.SSLHandshakeException
  * Добавлены:
  *   - searchAllUserRecipes(query)
  *   - searchAllUserRecipesByCountry(query, country)
+ *
+ * 🆕 v23.4.9 (01.12.2026): ГЛОБАЛЬНЫЙ СПИСОК СТРАН.
+ * Добавлена обёртка getAllUserDistinctCountriesWithCount() — список стран
+ * для BottomSheet «По странам» по ВСЕМ «Моим рецептам» (все папки),
+ * чтобы фильтр работал из любого места.
  */
 class RecipesRepository(
     private val db: AppDatabase,
@@ -525,6 +530,22 @@ class RecipesRepository(
                 db.recipeDao().getDistinctCountriesWithCount(source)
             } catch (e: Exception) {
                 Logger.log(TAG, "getDistinctCountriesWithCount ERROR: ${e.message}", e)
+                emptyList()
+            }
+        }
+
+    /**
+     * 🆕 v23.4.9 (01.12.2026): глобальный список стран по ВСЕМ «Моим рецептам»
+     * (source = 'user', все папки на любой глубине).
+     * Используется для BottomSheet «По странам» — чтобы фильтр работал
+     * из любого места: из папки, из подпапки, из корня.
+     */
+    suspend fun getAllUserDistinctCountriesWithCount(): List<CountryCountRow> =
+        withContext(Dispatchers.IO) {
+            try {
+                db.recipeDao().getAllUserDistinctCountriesWithCount()
+            } catch (e: Exception) {
+                Logger.log(TAG, "getAllUserDistinctCountriesWithCount ERROR: ${e.message}", e)
                 emptyList()
             }
         }
