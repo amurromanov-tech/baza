@@ -1,0 +1,69 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+🆕 v23.4.9: элемент списка файлового менеджера (ПК через ZeroTier/WebDAV).
+Структура:
+- ImageView (ivIcon): иконка папки или файла по типу (pdf, doc, jpg и т.д.);
+- LinearLayout вертикальный:
+    - TextView (tvName): имя файла/папки (одна строка, ellipsize=middle);
+    - TextView (tvInfo): для файла — "1.2 MB · 01.12.2026 14:30",
+                         для папки — "📁 Папка".
+M2-атрибуты (Theme.BAZA — Material 2).
+-->
+<LinearLayout
+    xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools"
+    android:layout_width="match_parent"
+    android:layout_height="wrap_content"
+    android:orientation="horizontal"
+    android:gravity="center_vertical"
+    android:paddingStart="12dp"
+    android:paddingEnd="12dp"
+    android:paddingTop="10dp"
+    android:paddingBottom="10dp"
+    android:background="?android:attr/selectableItemBackground"
+    android:clickable="true"
+    android:focusable="true">
+
+    <!-- Иконка папки / файла -->
+    <ImageView
+        android:id="@+id/ivIcon"
+        android:layout_width="48dp"
+        android:layout_height="48dp"
+        android:layout_marginEnd="12dp"
+        android:scaleType="centerInside"
+        android:contentDescription="Иконка файла"
+        tools:src="@drawable/ic_folder_default" />
+
+    <!-- Имя + информация -->
+    <LinearLayout
+        android:layout_width="0dp"
+        android:layout_height="wrap_content"
+        android:layout_weight="1"
+        android:orientation="vertical">
+
+        <!-- Имя файла/папки -->
+        <TextView
+            android:id="@+id/tvName"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:textSize="16sp"
+            android:textColor="?android:attr/textColorPrimary"
+            android:maxLines="1"
+            android:ellipsize="middle"
+            tools:text="Документ_2026.pdf" />
+
+        <!-- Информация: размер + дата (для файла) или "📁 Папка" -->
+        <TextView
+            android:id="@+id/tvInfo"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="2dp"
+            android:textSize="13sp"
+            android:textColor="?android:attr/textColorSecondary"
+            android:maxLines="1"
+            android:ellipsize="end"
+            tools:text="1.2 MB · 01.12.2026 14:30" />
+
+    </LinearLayout>
+
+</LinearLayout>
