@@ -279,6 +279,39 @@ interface RecipeDao {
     """)
     suspend fun getRecipeFolderStatsDeep(folderIds: List<String>): List<FolderStatsRow>
 
+    /**
+     * 🆕 v23.4.9 (02.12.2026): счётчики рецептов выбранной кухни по папкам.
+     * Для каждой папки из :folderIds считает количество рецептов cuisineCountry = :country
+     * в самой папке и во всех вложенных подпапках.
+     * Используется при активном фильтре по стране, чтобы:
+     *   - показывать "📁 N рецептов · 🌍 <страна>" на папке;
+     *   - скрывать папки, где этой кухни нет (ни в ней, ни во вложенных).
+     * Возвращает те же FolderStatsRow (folderId, itemCount, totalPrice).
+     */
+    @Query("""
+        WITH RECURSIVE folder_tree(root_id, folder_id) AS (
+            SELECT id, id FROM recipe_folders WHERE id IN (:folderIds) AND isDeleted = 0
+            UNION ALL
+            SELECT ft.root_id, f.id
+            FROM recipe_folders f
+            INNER JOIN folder_tree ft ON f.parentId = ft.folder_id
+            WHERE f.isDeleted = 0
+        )
+        SELECT ft.root_id AS folderId,
+               COUNT(r.id) AS itemCount,
+               0.0 AS totalPrice
+        FROM folder_tree ft
+        LEFT JOIN recipes r
+               ON r.folderId = ft.folder_id
+              AND r.isDeleted = 0
+              AND r.cuisineCountry = :country
+        GROUP BY ft.root_id
+    """)
+    suspend fun getRecipeFolderStatsDeepByCountry(
+        folderIds: List<String>,
+        country: String
+    ): List<FolderStatsRow>
+
     // ============================================================
     // 🆕 v23.4.9: СОРТИРОВКИ ВНУТРИ ПАПКИ
     // ============================================================
