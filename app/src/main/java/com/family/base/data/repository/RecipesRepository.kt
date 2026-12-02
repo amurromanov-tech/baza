@@ -5,6 +5,7 @@ import com.family.base.Config.AI_RECIPE_PROXY_URL
 import com.family.base.data.local.AppDatabase
 import com.family.base.data.local.OutboxHelper
 import com.family.base.data.local.dao.CountryCountRow
+import com.family.base.data.local.dao.FolderStatsRow
 import com.family.base.data.local.entity.FolderEntity
 import com.family.base.data.local.entity.OutboxEntity
 import com.family.base.data.local.entity.RecipeEntity
@@ -54,6 +55,11 @@ import javax.net.ssl.SSLHandshakeException
  * Добавлена обёртка getAllUserDistinctCountriesWithCount() — список стран
  * для BottomSheet «По странам» по ВСЕМ «Моим рецептам» (все папки),
  * чтобы фильтр работал из любого места.
+ *
+ * 🆕 v23.4.9 (02.12.2026): СЧЁТЧИКИ РЕЦЕПТОВ КУХНИ ПО ПАПКАМ.
+ * Добавлена обёртка getRecipeFolderStatsDeepByCountry(folderIds, country) —
+ * для показа «📁 N рецептов · 🌍 <страна>» на папках при активном фильтре
+ * по стране и для скрытия папок, где этой кухни нет.
  */
 class RecipesRepository(
     private val db: AppDatabase,
@@ -797,6 +803,26 @@ class RecipesRepository(
                 emptyList()
             }
         }
+
+    /**
+     * 🆕 v23.4.9 (02.12.2026): счётчики рецептов выбранной кухни по папкам.
+     * Для каждой папки из folderIds считает количество рецептов этой кухни
+     * в самой папке и во всех вложенных подпапках.
+     * Используется при активном фильтре по стране:
+     *   - «📁 N рецептов · 🌍 <страна>» на папке;
+     *   - скрытие папок, где этой кухни нет.
+     */
+    suspend fun getRecipeFolderStatsDeepByCountry(
+        folderIds: List<String>,
+        country: String
+    ): List<FolderStatsRow> = withContext(Dispatchers.IO) {
+        try {
+            db.recipeDao().getRecipeFolderStatsDeepByCountry(folderIds, country)
+        } catch (e: Exception) {
+            Logger.log(TAG, "getRecipeFolderStatsDeepByCountry ERROR: ${e.message}", e)
+            emptyList()
+        }
+    }
 
     suspend fun getRootRecipes(source: String, sortNewest: Boolean): List<RecipeEntity> =
         withContext(Dispatchers.IO) {
