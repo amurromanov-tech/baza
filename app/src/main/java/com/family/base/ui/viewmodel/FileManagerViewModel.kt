@@ -25,8 +25,7 @@ import kotlinx.coroutines.withContext
  * Отличия от GalleryViewModel:
  * - Нет пагинации (всё загружается сразу — файлы на ПК обычно небольшие)
  * - Добавлены методы: downloadFile, deleteFile, renameFile
- * - Проверка VPN-подключения (ZeroTier)
- * - Состояние isVpnConnected для UI
+ * - Проверка VPN-подключения (ZeroTier) перед каждой загрузкой
  * 
  * Состояние:
  * - items: список элементов (папки + файлы)
@@ -68,20 +67,28 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
     // ============================================================
     
     init {
-        checkVpnConnection()
+        checkVpnConnectionAndLoad()
     }
     
     /**
-     * Проверяет наличие VPN-подключения (ZeroTier).
-     * Вызывается при создании ViewModel и перед каждой загрузкой.
+     * Проверяет наличие VPN-подключения (ZeroTier) и, если оно есть, загружает данные.
+     * Если VPN нет — устанавливает ошибку.
+     * 🆕 Исправление: теперь это единый асинхронный поток, исключающий гонку 
+     * между инициализацией и вызовом openFolder из Activity.
      */
-    private fun checkVpnConnection() {
+    private fun checkVpnConnectionAndLoad() {
         viewModelScope.launch {
             val connected = withContext(Dispatchers.IO) {
                 isVpnActive()
             }
             _isVpnConnected.value = connected
-            Logger.log(TAG, "checkVpnConnection: connected=$connected")
+            Logger.log(TAG, "checkVpnConnectionAndLoad: connected=$connected")
+            
+            if (connected) {
+                loadAll()
+            } else {
+                _error.value = "Нет подключения к ПК. Подключите ZeroTier."
+            }
         }
     }
     
@@ -113,7 +120,7 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
     // ============================================================
     
     /**
-     * Открыть папку. Вызывается ОДИН раз из onCreate Activity.
+     * Открыть папку. Вызывается из onCreate Activity.
      * @param path абсолютный путь на WebDAV, например "/FileManager".
      *             Если пусто — берём корень из FileManagerRepository.ROOT_PATH.
      */
@@ -130,17 +137,14 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
         _items.value = emptyList()
         _error.value = null
         
-        loadAll()
+        // 🆕 Теперь загрузка ждёт завершения проверки VPN
+        checkVpnConnectionAndLoad()
     }
     
     // ============================================================
     // ЗАГРУЗКА ВСЕГО СПИСКА (БЕЗ ПАГИНАЦИИ)
     // ============================================================
     
-    /**
-     * Загрузить все элементы папки сразу (без пагинации).
-     * Вызывается из openFolder() и refresh().
-     */
     private fun loadAll() {
         if (loadingInProgress) {
             Logger.log(TAG, "loadAll: already loading, skip")
@@ -149,7 +153,7 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
         
         val path = _currentPath.value ?: return
         
-        // Проверяем VPN перед загрузкой
+        // Дополнительная защита: если VPN отвалился прямо во время навигации
         if (_isVpnConnected.value != true) {
             Logger.log(TAG, "loadAll: VPN not connected, showing error")
             _error.value = "Нет подключения к ПК. Подключите ZeroTier."
@@ -183,42 +187,33 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
     }
     
     // ============================================================
-    // ПОВТОР ПОСЛЕ ОШИБКИ
+    // ПОВТОР И ОБНОВЛЕНИЕ
     // ============================================================
     
     /**
      * Повторить загрузку после ошибки.
-     * Используется кнопкой «Повторить» в состоянии ошибки.
      */
     fun retry() {
         Logger.log(TAG, "retry: currentPath=${_currentPath.value}")
         _error.value = null
-        checkVpnConnection()
-        loadAll()
+        checkVpnConnectionAndLoad()
     }
     
     /**
      * Принудительное обновление (pull-to-refresh).
-     * Сбрасывает список и грузит заново.
      */
     fun refresh() {
         val path = _currentPath.value ?: return
         Logger.log(TAG, "refresh: path=$path")
         _items.value = emptyList()
         _error.value = null
-        checkVpnConnection()
-        loadAll()
+        checkVpnConnectionAndLoad()
     }
     
     // ============================================================
     // СКАЧИВАНИЕ ФАЙЛА
     // ============================================================
     
-    /**
-     * Скачать файл на устройство.
-     * @param item элемент (файл) для скачивания.
-     * @return callback с результатом: true — успех, false — ошибка.
-     */
     fun downloadFile(item: FileManagerItem, onResult: (Boolean, String?) -> Unit) {
         if (item.isFolder) {
             Logger.log(TAG, "downloadFile: cannot download folder '${item.name}'")
@@ -240,7 +235,6 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
             _isLoading.value = false
             
             if (bytes != null) {
-                // Сохраняем в Downloads
                 val saved = withContext(Dispatchers.IO) {
                     saveToDownloads(bytes, item.name)
                 }
@@ -258,9 +252,6 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
         }
     }
     
-    /**
-     * Сохраняет байты в папку Downloads.
-     */
     private fun saveToDownloads(bytes: ByteArray, fileName: String): Boolean {
         return try {
             val context = getApplication<Application>().applicationContext
@@ -276,7 +267,6 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
                 out.flush()
             }
             
-            // Уведомляем систему о новом файле
             android.media.MediaScannerConnection.scanFile(
                 context,
                 arrayOf(targetFile.absolutePath),
@@ -296,11 +286,6 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
     // УДАЛЕНИЕ ФАЙЛА/ПАПКИ
     // ============================================================
     
-    /**
-     * Удалить файл или папку.
-     * @param item элемент для удаления.
-     * @return callback с результатом: true — успех, false — ошибка.
-     */
     fun deleteFile(item: FileManagerItem, onResult: (Boolean, String?) -> Unit) {
         if (_isVpnConnected.value != true) {
             Logger.log(TAG, "deleteFile: VPN not connected")
@@ -317,7 +302,6 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
             
             if (success) {
                 Logger.log(TAG, "deleteFile OK: '${item.name}'")
-                // Обновляем список
                 loadAll()
                 onResult(true, null)
             } else {
@@ -331,12 +315,6 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
     // ПЕРЕИМЕНОВАНИЕ
     // ============================================================
     
-    /**
-     * Переименовать файл или папку.
-     * @param item элемент для переименования.
-     * @param newName новое имя.
-     * @return callback с результатом: true — успех, false — ошибка.
-     */
     fun renameFile(item: FileManagerItem, newName: String, onResult: (Boolean, String?) -> Unit) {
         if (newName.isBlank()) {
             onResult(false, "Имя не может быть пустым")
@@ -358,7 +336,6 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
             
             if (success) {
                 Logger.log(TAG, "renameFile OK: '${item.name}' → '$newName'")
-                // Обновляем список
                 loadAll()
                 onResult(true, null)
             } else {
