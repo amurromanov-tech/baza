@@ -64,6 +64,15 @@ class RecipeViewModel(application: Application) : AndroidViewModel(application) 
     private val _folderRecipeCounts = MutableLiveData<Map<String, Int>>(emptyMap())
     val folderRecipeCounts: LiveData<Map<String, Int>> = _folderRecipeCounts
 
+    /**
+     * 🆕 v23.4.9 (02.12.2026): счётчики рецептов выбранной кухни по папкам.
+     * null — фильтр по стране не активен.
+     * Не-null — map "id папки → количество рецептов этой кухни в папке + вложенных".
+     * Используется для «📁 N рецептов · 🌍 <страна>» на папках.
+     */
+    private val _folderCuisineCounts = MutableLiveData<Map<String, Int>?>(null)
+    val folderCuisineCounts: LiveData<Map<String, Int>?> = _folderCuisineCounts
+
     private val _recipes = MutableLiveData<List<RecipeAdapter.RecipeListItem>>(emptyList())
     val recipes: LiveData<List<RecipeAdapter.RecipeListItem>> = _recipes
 
@@ -143,28 +152,49 @@ class RecipeViewModel(application: Application) : AndroidViewModel(application) 
                 val country = currentCountryFilter
                 val sort = sortType
 
-                // 1. Папки уровня (только если нет поиска и нет фильтра по стране)
-                // 🆕 v23.4.9: папки ВСЕГДА по алфавиту (false), чтобы "01, 02, 03" не скакали
-                // при переключении сортировки рецептов.
-                val foldersList: List<RecipeFolderEntity> =
-                    if (folderMode && !hasQuery && country == null) {
+                // 1. Папки уровня.
+                // 🆕 v23.4.9 (02.12.2026): грузим папки ВСЕГДА, когда есть folderMode
+                // и нет поиска. Фильтр по стране больше НЕ скрывает папки целиком —
+                // вместо этого считаем счётчики по кухне и прячем только пустые.
+                val rawFolders: List<RecipeFolderEntity> =
+                    if (folderMode && !hasQuery) {
                         recipesRepository.getFolders(folderId, false)
                     } else {
                         emptyList()
                     }
 
-                // 2. Счётчики рецептов в папках (глубокий подсчёт)
-                val counts: Map<String, Int> = if (foldersList.isNotEmpty()) {
-                    try {
-                        val ids = foldersList.map { it.id }
-                        val rows = db.recipeDao().getRecipeFolderStatsDeep(ids)
-                        rows.associate { it.folderId to it.itemCount }
+                // 2. Счётчики (общие + по кухне).
+                val counts: Map<String, Int>
+                val cuisineCounts: Map<String, Int>?
+                val foldersList: List<RecipeFolderEntity>
+                if (rawFolders.isNotEmpty()) {
+                    val ids = rawFolders.map { it.id }
+                    counts = try {
+                        db.recipeDao().getRecipeFolderStatsDeep(ids)
+                            .associate { it.folderId to it.itemCount }
                     } catch (e: Exception) {
                         Logger.log(TAG, "loadContent: folder counts error: ${e.message}", e)
                         emptyMap()
                     }
+                    if (country != null) {
+                        val byCuisine = try {
+                            recipesRepository.getRecipeFolderStatsDeepByCountry(ids, country)
+                                .associate { it.folderId to it.itemCount }
+                        } catch (e: Exception) {
+                            Logger.log(TAG, "loadContent: cuisine counts error: ${e.message}", e)
+                            emptyMap()
+                        }
+                        cuisineCounts = byCuisine
+                        // Скрываем папки, где этой кухни нет (ни в ней, ни во вложенных).
+                        foldersList = rawFolders.filter { (byCuisine[it.id] ?: 0) > 0 }
+                    } else {
+                        cuisineCounts = null
+                        foldersList = rawFolders
+                    }
                 } else {
-                    emptyMap()
+                    counts = emptyMap()
+                    cuisineCounts = null
+                    foldersList = emptyList()
                 }
 
                 // 3. Рецепты уровня — 🆕 v23.4.9 (28.11.2026): ГЛОБАЛЬНЫЙ ПОИСК.
@@ -222,10 +252,6 @@ class RecipeViewModel(application: Application) : AndroidViewModel(application) 
                     }
 
                 // 🆕 v23.4.9 (28.11.2026): ПУТИ К ПАПКАМ ДЛЯ РЕЗУЛЬТАТОВ ПОИСКА.
-                // Показываем путь только в результатах поиска (source == user) и
-                // только если рецепт лежит не в текущем контексте.
-                // Формат: "Супы / Первые блюда" (без "Корень"),
-                // для рецепта в корне — "Корень".
                 val folderPathById: Map<String, String> = if (hasQuery && !isAi) {
                     buildFolderPathMap()
                 } else {
@@ -234,20 +260,14 @@ class RecipeViewModel(application: Application) : AndroidViewModel(application) 
 
                 // 4. Подстановка локального файла превью.
                 // 🆕 v23.4.9 (30.11.2026): приоритет фото.
-                //   - если у рецепта есть хоть одно фото — берём первое фото;
-                //   - иначе берём первое видео и его превью (thumbnailUrl);
-                //   - если ни фото, ни превью видео нет — photoFile = null
-                //     (в адаптере покажется ic_item_default).
                 val appContext = getApplication<Application>()
                 val listItems: List<RecipeAdapter.RecipeListItem> = sortedRecipes.map { recipe ->
                     val photoFile: File? = loadPreviewFile(appContext, recipe.id)
                     val recipeFolderPath: String? = if (hasQuery && !isAi) {
                         if (recipe.folderId == null) {
-                            // Рецепт в корне. Показываем "Корень" только если мы не в корне.
                             if (folderId != null) "Корень" else null
                         } else {
                             if (recipe.folderId == folderId) {
-                                // Рецепт в текущей папке — путь не нужен.
                                 null
                             } else {
                                 folderPathById[recipe.folderId]
@@ -279,14 +299,16 @@ class RecipeViewModel(application: Application) : AndroidViewModel(application) 
                 Logger.log(
                     TAG,
                     "loadContent: source=$source, folderId=$folderId, query='$searchQuery', " +
-                        "sortType=${sort.key}, country=$country, folders=${foldersList.size}, " +
+                        "sortType=${sort.key}, country=$country, " +
+                        "rawFolders=${rawFolders.size}, shownFolders=${foldersList.size}, " +
                         "recipes=${listItems.size}, withPhoto=${listItems.count { it.photoFile != null }}, " +
                         "withPath=${listItems.count { it.folderPath != null }}, " +
-                        "counts=${counts.size}"
+                        "cuisineFilterActive=${cuisineCounts != null}"
                 )
 
                 _folders.value = foldersList
                 _folderRecipeCounts.value = counts
+                _folderCuisineCounts.value = cuisineCounts
                 _recipes.value = listItems
                 _isEmpty.value = foldersList.isEmpty() && listItems.isEmpty()
                 _currentFolderId.value = folderId
@@ -295,6 +317,7 @@ class RecipeViewModel(application: Application) : AndroidViewModel(application) 
                 Logger.log(TAG, "loadContent ERROR: ${e.message}", e)
                 _folders.value = emptyList()
                 _folderRecipeCounts.value = emptyMap()
+                _folderCuisineCounts.value = null
                 _recipes.value = emptyList()
                 _isEmpty.value = true
             } finally {
@@ -305,16 +328,10 @@ class RecipeViewModel(application: Application) : AndroidViewModel(application) 
 
     /**
      * 🆕 v23.4.9 (30.11.2026): файл-превью для карточки рецепта.
-     *
-     * Приоритет:
-     *   1. Первое фото рецепта (getPhotos → firstOrNull) → getRecipeMediaFile.
-     *   2. Если фото нет — первое видео (getVideos → firstOrNull) → его превью
-     *      (thumbnailUrl) → getRecipeThumbFile.
-     *   3. Если ни фото, ни превью видео — null (в адаптере ic_item_default).
+     * Приоритет: 1) первое фото; 2) превью первого видео; 3) null.
      */
     private suspend fun loadPreviewFile(appContext: Application, recipeId: String): File? {
         return try {
-            // 1. Пробуем фото
             val photos = recipesRepository.getPhotos(recipeId)
             val firstPhotoName = photos.firstOrNull()?.imageUrl
             if (!firstPhotoName.isNullOrBlank()) {
@@ -323,7 +340,6 @@ class RecipeViewModel(application: Application) : AndroidViewModel(application) 
                     return f
                 }
             }
-            // 2. Фото нет — пробуем превью первого видео
             val videos = recipesRepository.getVideos(recipeId)
             val firstVideoThumb = videos.firstOrNull()?.thumbnailUrl
             if (!firstVideoThumb.isNullOrBlank()) {
@@ -332,7 +348,6 @@ class RecipeViewModel(application: Application) : AndroidViewModel(application) 
                     return f
                 }
             }
-            // 3. Ничего нет
             null
         } catch (e: Exception) {
             Logger.log(TAG, "loadPreviewFile error for $recipeId: ${e.message}", e)
@@ -342,9 +357,6 @@ class RecipeViewModel(application: Application) : AndroidViewModel(application) 
 
     /**
      * 🆕 v23.4.9 (28.11.2026): карта "id папки → путь без 'Корень'".
-     * Используется для показа пути в результатах глобального поиска.
-     * Путь строится один раз за loadContent(): грузим все живые папки,
-     * строим map id → entity, для каждой папки поднимаемся вверх по parentId.
      */
     private suspend fun buildFolderPathMap(): Map<String, String> {
         return try {
@@ -375,6 +387,10 @@ class RecipeViewModel(application: Application) : AndroidViewModel(application) 
         loadContent()
     }
 
+    /**
+     * 🆕 v23.4.9 (02.12.2026): фильтр по стране НЕ сбрасывается при навигации
+     * по папкам. Пользователь гуляет по папкам и видит только рецепты выбранной кухни.
+     */
     fun openFolder(folderId: String) {
         if (!isFolderModeAvailable()) {
             Logger.log(TAG, "openFolder: folder mode unavailable for source=$source")
@@ -384,10 +400,11 @@ class RecipeViewModel(application: Application) : AndroidViewModel(application) 
         currentFolderId?.let { folderStack.addLast(it) }
         currentFolderId = folderId
         searchQuery = ""
-        // 🆕 v23.4.9: при входе в папку сбрасываем фильтр по стране
-        currentCountryFilter = null
-        _selectedCountry.value = null
-        Logger.log(TAG, "openFolder: $folderId (stack size=${folderStack.size})")
+        // currentCountryFilter НЕ сбрасываем — фильтр сохраняется при навигации.
+        Logger.log(
+            TAG,
+            "openFolder: $folderId (stack size=${folderStack.size}, country=$currentCountryFilter)"
+        )
         loadContent()
     }
 
@@ -396,9 +413,8 @@ class RecipeViewModel(application: Application) : AndroidViewModel(application) 
         currentFolderId = null
         folderStack.clear()
         searchQuery = ""
-        currentCountryFilter = null
-        _selectedCountry.value = null
-        Logger.log(TAG, "goToRoot")
+        // currentCountryFilter НЕ сбрасываем.
+        Logger.log(TAG, "goToRoot (country=$currentCountryFilter)")
         loadContent()
     }
 
@@ -412,8 +428,7 @@ class RecipeViewModel(application: Application) : AndroidViewModel(application) 
                 Logger.log(TAG, "goBack: to root")
             }
             searchQuery = ""
-            currentCountryFilter = null
-            _selectedCountry.value = null
+            // currentCountryFilter НЕ сбрасываем.
             loadContent()
             true
         } else {
@@ -454,7 +469,6 @@ class RecipeViewModel(application: Application) : AndroidViewModel(application) 
 
     fun getSortType(): RecipeSortType = sortType
 
-    // 🆕 v23.4.9 (27.11.2026): геттер флага явного выбора сортировки
     fun isUserSelectedSort(): Boolean = isSortExplicitlySelected
 
     @Deprecated(
@@ -477,11 +491,9 @@ class RecipeViewModel(application: Application) : AndroidViewModel(application) 
 
     /**
      * 🆕 v23.4.9 (01.12.2026): список стран для BottomSheet «По странам».
-     *
      * Для source == user — ВСЕГДА глобальный список по всем «Моим рецептам»
-     * (все папки на любой глубине), чтобы фильтр работал из любого места:
-     * из папки, из подпапки, из корня.
-     * Для source == ai — как раньше (список стран у рецептов ИИ).
+     * (все папки на любой глубине), чтобы фильтр работал из любого места.
+     * Для source == ai — как раньше.
      */
     fun loadCountries() {
         viewModelScope.launch {
@@ -624,7 +636,6 @@ class RecipeViewModel(application: Application) : AndroidViewModel(application) 
                     Logger.log(TAG, "updateCuisineCountry: OK id=$recipeId, country='$country'")
                     onResult(null)
                     loadContent()
-                    // Если фильтр по стране активен — обновим список стран в BottomSheet
                     if (currentCountryFilter != null) loadCountries()
                 }
             } catch (e: Exception) {
