@@ -38,7 +38,13 @@ class RecipeCatalogAdapter(
     sealed class RecipeCatalogItem {
         data class Folder(
             val folder: RecipeFolderEntity,
-            val recipesCount: Int
+            val recipesCount: Int,
+            // 🆕 v23.4.9 (02.12.2026): счётчик рецептов выбранной кухни
+            // (папка + вложенные). null — фильтр по стране не активен.
+            val cuisineFilteredCount: Int? = null,
+            // 🆕 v23.4.9 (02.12.2026): название выбранной страны для «· 🌍 X».
+            // null — фильтр не активен.
+            val countryLabel: String? = null
         ) : RecipeCatalogItem()
 
         data class Recipe(
@@ -79,7 +85,11 @@ class RecipeCatalogAdapter(
                         old.folder.name == new.folder.name &&
                             old.folder.parentId == new.folder.parentId &&
                             old.recipesCount == new.recipesCount &&
-                            old.folder.updatedAt == new.folder.updatedAt
+                            old.folder.updatedAt == new.folder.updatedAt &&
+                            // 🆕 v23.4.9 (02.12.2026): при смене фильтра по стране
+                            // счётчик и подпись на папке должны обновиться.
+                            old.cuisineFilteredCount == new.cuisineFilteredCount &&
+                            old.countryLabel == new.countryLabel
                     old is RecipeCatalogItem.Recipe && new is RecipeCatalogItem.Recipe ->
                         old.recipe.title == new.recipe.title &&
                             old.recipe.description == new.recipe.description &&
@@ -89,7 +99,7 @@ class RecipeCatalogAdapter(
                             old.recipe.cookedCount == new.recipe.cookedCount &&
                             old.recipe.updatedAt == new.recipe.updatedAt &&
                             old.photoFile?.absolutePath == new.photoFile?.absolutePath &&
-                            old.folderPath == new.folderPath   // 🆕 v23.4.9 (28.11.2026)
+                            old.folderPath == new.folderPath
                     else -> false
                 }
             }
@@ -141,10 +151,25 @@ class RecipeCatalogAdapter(
                 error(R.drawable.ic_folder_default)
             }
             tvFolderName.text = folder.name
+
+            // 🆕 v23.4.9 (02.12.2026): при активном фильтре по стране показываем
+            // «📁 N рецептов · 🌍 <страна>», где N — количество рецептов этой кухни
+            // в папке + вложенных. Иначе — как раньше.
+            val filtered = item.cuisineFilteredCount
             tvFolderMeta.text = when {
+                filtered != null -> {
+                    val country = item.countryLabel ?: ""
+                    val countText = if (filtered <= 0) {
+                        "📁 Нет"
+                    } else {
+                        "📁 ${filtered} ${pluralRecipes(filtered)}"
+                    }
+                    if (country.isNotEmpty()) "$countText · 🌍 $country" else countText
+                }
                 item.recipesCount <= 0 -> "📁 Пусто"
                 else -> "📁 ${item.recipesCount} ${pluralRecipes(item.recipesCount)}"
             }
+
             itemView.setOnClickListener { onFolderClick(folder) }
             itemView.setOnLongClickListener { onFolderLongClick(folder); true }
         }
@@ -154,13 +179,10 @@ class RecipeCatalogAdapter(
         private val colorBar: View = view.findViewById(R.id.colorBar)
         private val ivRecipePhoto: ImageView = view.findViewById(R.id.ivRecipePhoto)
         private val tvRecipeTitle: TextView = view.findViewById(R.id.tvRecipeTitle)
-        // 🆕 v23.4.9: страна кухни
         private val tvRecipeCountry: TextView = view.findViewById(R.id.tvRecipeCountry)
-        // 🆕 v23.4.9 (28.11.2026): путь к папке (только в результатах поиска)
         private val tvRecipeFolderPath: TextView = view.findViewById(R.id.tvRecipeFolderPath)
         private val tvRecipeDescription: TextView = view.findViewById(R.id.tvRecipeDescription)
         private val tvRecipeMeta: TextView = view.findViewById(R.id.tvRecipeMeta)
-        // 🆕 v23.4.9: кнопки лайк/дизлайк/приготовлено
         private val btnLike: TextView = view.findViewById(R.id.btnLike)
         private val btnDislike: TextView = view.findViewById(R.id.btnDislike)
         private val btnCooked: TextView = view.findViewById(R.id.btnCooked)
@@ -185,7 +207,6 @@ class RecipeCatalogAdapter(
             }
             tvRecipeTitle.text = recipe.title
 
-            // 🆕 v23.4.9: страна кухни
             val country = recipe.cuisineCountry.trim()
             if (country.isEmpty()) {
                 tvRecipeCountry.visibility = View.GONE
@@ -194,7 +215,6 @@ class RecipeCatalogAdapter(
                 tvRecipeCountry.text = "🌍 $country"
             }
 
-            // 🆕 v23.4.9 (28.11.2026): путь к папке (только в результатах поиска)
             val folderPath = item.folderPath
             if (folderPath.isNullOrBlank()) {
                 tvRecipeFolderPath.visibility = View.GONE
@@ -218,12 +238,10 @@ class RecipeCatalogAdapter(
             }
             tvRecipeMeta.text = if (dateStr.isEmpty()) sourceLabel else "$sourceLabel · $dateStr"
 
-            // 🆕 v23.4.9: счётчики лайков/дизлайков/приготовлений
             btnLike.text = "👍 ${recipe.likes}"
             btnDislike.text = "👎 ${recipe.dislikes}"
             btnCooked.text = "🍳 ${recipe.cookedCount}"
 
-            // 🆕 v23.4.9: обработчики короткого клика на кнопки (+1)
             btnLike.setOnClickListener {
                 it.performHapticFeedback(android.view.HapticFeedbackConstants.VIRTUAL_KEY)
                 onLikeClick(recipe)
@@ -237,14 +255,10 @@ class RecipeCatalogAdapter(
                 onCookedClick(recipe)
             }
 
-            // 🆕 v23.4.9 (27.11.2026): обработчики долгого нажатия = -1 (отмена)
-            // Защита от многократного срабатывания: setOnLongClickListener срабатывает
-            // ОДИН РАЗ за одно долгое нажатие. Пока палец держится — не срабатывает повторно.
-            // Отпустил палец → новое долгое нажатие = ещё один -1.
             btnLike.setOnLongClickListener {
                 it.performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS)
                 onLongLikeClick(recipe)
-                true // true — предотвращает всплытие события к itemView
+                true
             }
             btnDislike.setOnLongClickListener {
                 it.performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS)
@@ -274,11 +288,9 @@ class RecipeCatalogAdapter(
 }
 
 // ============================================================
-// 🆕 v23.4.9 (28.11.2026) — путь к папке в результатах поиска
+// 🆕 v23.4.9 (02.12.2026) — навигация по папкам с фильтром по стране
 // Изменения:
-//   - В RecipeCatalogItem.Recipe добавлено поле folderPath: String? = null
-//   - В RecipeViewHolder добавлено tvRecipeFolderPath (id из item_recipe.xml)
-//   - В bind() показываем/скрываем путь: "📁 $path" или GONE
-//   - В DiffUtil.areContentsTheSame учтён folderPath (иначе при перемещении
-//     рецепта между папками карточка в поиске не обновится)
+//   - RecipeCatalogItem.Folder: добавлены cuisineFilteredCount: Int? и countryLabel: String?
+//   - FolderViewHolder.bind(): при активном фильтре — «📁 N рецептов · 🌍 <страна>»
+//   - DiffUtil.areContentsTheSame: учтены cuisineFilteredCount и countryLabel
 // ============================================================
