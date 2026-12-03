@@ -54,22 +54,23 @@ class RecipeListActivity : AppCompatActivity() {
     private var searchVisible = false
     private var searchRunnable: Runnable? = null
     private var folderRecipeCounts: Map<String, Int> = emptyMap()
+
+    /**
+     * 🆕 v23.4.9 (02.12.2026): счётчики рецептов выбранной кухни по папкам.
+     * null — фильтр по стране не активен.
+     */
+    private var folderCuisineCounts: Map<String, Int>? = null
+
     private var aiProgressDialog: ProgressDialog? = null
     private var pendingVoiceField: EditText? = null
 
     /**
      * 🆕 v23.4.9 (28.11.2026): флаг «прокрутить список в начало после смены сортировки».
-     * Выставляется в observer currentSortType, применяется в rebuildList()
-     * когда реально пришёл новый отсортированный список.
      */
     private var pendingScrollToTop = false
 
     /**
      * 🆕 v23.4.9 (30.11.2026): переход в папку рецепта после возврата из карточки.
-     * Если рецепт открыт из результатов глобального поиска и лежит не в текущей
-     * папке — при возврате переходим в его папку (или в корень, если folderId == null).
-     * - hasPendingFolderNavigation == true → при возврате делаем переход.
-     * - pendingFolderAfterDetail == null при этом → goToRoot(), иначе openFolder(id).
      */
     private var pendingFolderAfterDetail: String? = null
     private var hasPendingFolderNavigation: Boolean = false
@@ -95,14 +96,11 @@ class RecipeListActivity : AppCompatActivity() {
                 "pendingFolderAfterDetail=$pendingFolderAfterDetail"
         )
 
-        // 🆕 v23.4.9 (30.11.2026): если рецепт был открыт из результатов поиска
-        // и лежит не в текущей папке — при возврате переходим в его папку.
         if (hasPendingFolderNavigation) {
             val target = pendingFolderAfterDetail
             hasPendingFolderNavigation = false
             pendingFolderAfterDetail = null
 
-            // Сброс поиска перед переходом — чтобы в новой папке не висел фильтр.
             searchRunnable?.let { binding.root.removeCallbacks(it) }
             searchVisible = false
             binding.searchLayout.visibility = View.GONE
@@ -119,9 +117,6 @@ class RecipeListActivity : AppCompatActivity() {
             return@registerForActivityResult
         }
 
-        // 🆕 v23.4.9 (28.11.2026): если поиск был активен — при возврате из карточки
-        // рецепта сбрасываем его и скрываем строку поиска. Лупа остаётся в тулбаре:
-        // захочет найти снова — нажмёт и введёт запрос заново.
         if (searchVisible || viewModel.getSearchQuery().isNotBlank()) {
             Logger.log(TAG, "detailLauncher: reset search on return from card")
             resetSearchAfterDetail()
@@ -140,7 +135,6 @@ class RecipeListActivity : AppCompatActivity() {
             val field = pendingVoiceField
             if (!text.isNullOrEmpty() && field != null) {
                 VoiceInputHelper.insertRecognizedText(field, text)
-                // 🆕 v23.4.9 (27.11.2026): после вставки в поиск — сразу применяем запрос
                 if (field === binding.etSearch) {
                     performSearchNow(field.text?.toString() ?: "")
                 }
@@ -207,8 +201,6 @@ class RecipeListActivity : AppCompatActivity() {
             },
             onRecipeClick = { recipe ->
                 Logger.log(TAG, "recipe clicked: id=${recipe.id}, title='${recipe.title}', folderId=${recipe.folderId}")
-                // 🆕 v23.4.9 (30.11.2026): передаём folderId, чтобы при возврате
-                // из карточки можно было перейти в папку рецепта (если открыт из поиска).
                 openRecipeDetail(recipe.id, recipe.folderId)
             },
             onFolderLongClick = { folder ->
@@ -248,10 +240,6 @@ class RecipeListActivity : AppCompatActivity() {
         binding.rvRecipes.adapter = adapter
     }
 
-    /**
-     * 🆕 v23.4.9 (28.11.2026): свайп вниз по списку — обновить данные из БД.
-     * Индикатор гасится в observer isLoading (когда loadContent() завершится).
-     */
     private fun setupSwipeRefresh() {
         binding.swipeRefreshList.setOnRefreshListener {
             Logger.log(TAG, "swipeRefreshList: user pulled to refresh")
@@ -259,14 +247,6 @@ class RecipeListActivity : AppCompatActivity() {
         }
     }
 
-    /**
-     * 🆕 v23.4.9 (30.11.2026): открытие карточки рецепта с учётом контекста поиска.
-     *
-     * Если поиск активен и рецепт лежит не в текущей папке — запоминаем его папку,
-     * чтобы при возврате из карточки перейти туда (вариант A: переход при возврате).
-     * Если рецепт в корне (folderId == null) — при возврате goToRoot().
-     * Если поиск не активен — обычное поведение (переход не нужен).
-     */
     private fun openRecipeDetail(recipeId: String, recipeFolderId: String?) {
         val searchActive = searchVisible || viewModel.getSearchQuery().isNotBlank()
         val currentFolderId = viewModel.currentFolderIdLive.value
@@ -316,7 +296,6 @@ class RecipeListActivity : AppCompatActivity() {
         binding.btnSearch.setOnClickListener {
             toggleSearch()
         }
-        // 🆕 v23.4.9 (27.11.2026): микрофон в поле поиска
         binding.tilSearch.setEndIconOnClickListener {
             startVoiceFor(binding.etSearch)
         }
@@ -349,11 +328,6 @@ class RecipeListActivity : AppCompatActivity() {
         }
     }
 
-    /**
-     * 🆕 v23.4.9 (28.11.2026): сброс поиска при возврате из карточки рецепта.
-     * Скрываем строку поиска, очищаем поле и запрос в ViewModel,
-     * перезагружаем контент, чтобы список снова показал всё.
-     */
     private fun resetSearchAfterDetail() {
         searchRunnable?.let { binding.root.removeCallbacks(it) }
         searchVisible = false
@@ -391,8 +365,6 @@ class RecipeListActivity : AppCompatActivity() {
         }
     }
 
-    // 🆕 v23.4.9 (27.11.2026): показываем "🔽 Сортировка" до явного выбора,
-    // после выбора — иконку + displayName выбранного типа.
     private fun updateSortButtonText(sortType: RecipeSortType) {
         if (!viewModel.isUserSelectedSort()) {
             binding.btnSort.text = "🔽 Сортировка"
@@ -433,30 +405,12 @@ class RecipeListActivity : AppCompatActivity() {
 
         popup.setOnMenuItemClickListener { item ->
             when (item.itemId) {
-                1 -> {
-                    viewModel.setSortType(RecipeSortType.NEWEST)
-                    true
-                }
-                2 -> {
-                    viewModel.setSortType(RecipeSortType.ALPHABETICAL)
-                    true
-                }
-                3 -> {
-                    viewModel.setSortType(RecipeSortType.POPULARITY)
-                    true
-                }
-                4 -> {
-                    viewModel.setSortType(RecipeSortType.LIKES)
-                    true
-                }
-                5 -> {
-                    viewModel.setSortType(RecipeSortType.DISLIKES)
-                    true
-                }
-                6 -> {
-                    showCountryBottomSheet()
-                    true
-                }
+                1 -> { viewModel.setSortType(RecipeSortType.NEWEST); true }
+                2 -> { viewModel.setSortType(RecipeSortType.ALPHABETICAL); true }
+                3 -> { viewModel.setSortType(RecipeSortType.POPULARITY); true }
+                4 -> { viewModel.setSortType(RecipeSortType.LIKES); true }
+                5 -> { viewModel.setSortType(RecipeSortType.DISLIKES); true }
+                6 -> { showCountryBottomSheet(); true }
                 else -> false
             }
         }
@@ -545,7 +499,20 @@ class RecipeListActivity : AppCompatActivity() {
         updateEmptyStateText(null)
     }
 
+    /**
+     * 🆕 v23.4.9 (02.12.2026): при активном фильтре по стране
+     * показываем «🌍 Нет рецептов кухни «X» / Сбрось фильтр крестиком».
+     * Иначе — как раньше.
+     */
     private fun updateEmptyStateText(folderName: String?) {
+        val country = viewModel.selectedCountry.value
+        if (!country.isNullOrBlank()) {
+            binding.tvEmptyIcon.text = "🌍"
+            binding.tvEmptyTitle.text = "Нет рецептов кухни «$country»"
+            binding.tvEmptySubtitle.text =
+                "Сбрось фильтр крестиком на плашке «🌍 $country ✕»\nили выбери другую страну."
+            return
+        }
         val (icon, title, subtitle) = when {
             source == RecipeEntity.SOURCE_AI -> Triple(
                 "🤖",
@@ -575,7 +542,6 @@ class RecipeListActivity : AppCompatActivity() {
 
     // ============================================================
     // FAB «+»: короткий клик — создать рецепт, долгий — создать папку
-    // 🆕 v23.4.9 (27.11.2026): btnAddFolder удалён из layout
     // ============================================================
     private fun setupFabs() {
         if (source == RecipeEntity.SOURCE_AI) {
@@ -600,7 +566,6 @@ class RecipeListActivity : AppCompatActivity() {
         }
     }
 
-    // 🆕 v23.4.9 (27.11.2026): подтверждение создания папки по долгому нажатию FAB
     private fun showCreateFolderConfirmDialog() {
         AlertDialog.Builder(this)
             .setTitle("📁 Создать папку?")
@@ -966,6 +931,12 @@ class RecipeListActivity : AppCompatActivity() {
             folderRecipeCounts = counts
             rebuildList()
         }
+        // 🆕 v23.4.9 (02.12.2026): счётчики кухни по папкам
+        viewModel.folderCuisineCounts.observe(this) { counts ->
+            Logger.log(TAG, "folderCuisineCounts observer: ${counts?.size ?: "null"}")
+            folderCuisineCounts = counts
+            rebuildList()
+        }
         viewModel.recipes.observe(this) { recipes ->
             Logger.log(TAG, "recipes observer: count=${recipes.size}")
             rebuildList()
@@ -981,7 +952,6 @@ class RecipeListActivity : AppCompatActivity() {
         viewModel.isLoading.observe(this) { loading ->
             Logger.log(TAG, "isLoading: $loading")
             updateUiState(isEmpty = viewModel.isEmpty.value ?: true)
-            // 🆕 v23.4.9 (28.11.2026): гасим индикатор свайпа, когда loadContent() завершился.
             if (!loading && binding.swipeRefreshList.isRefreshing) {
                 binding.swipeRefreshList.isRefreshing = false
                 Logger.log(TAG, "isLoading observer: swipeRefreshList.isRefreshing = false")
@@ -1000,24 +970,22 @@ class RecipeListActivity : AppCompatActivity() {
             }
         }
 
-        // 🆕 v23.4.9: наблюдение за типом сортировки
         viewModel.currentSortType.observe(this) { sortType ->
             Logger.log(TAG, "currentSortType observer: ${sortType.key}")
             updateSortButtonText(sortType)
-            // 🆕 v23.4.9 (28.11.2026): при смене сортировки — прокрутить список в начало.
             pendingScrollToTop = true
         }
 
-        // 🆕 v23.4.9 (27.11.2026): флаг явного выбора сортировки
         viewModel.userSelectedSort.observe(this) { selected ->
             Logger.log(TAG, "userSelectedSort observer: $selected")
             updateSortButtonText(viewModel.getSortType())
         }
 
-        // 🆕 v23.4.9: наблюдение за фильтром по стране
         viewModel.selectedCountry.observe(this) { country ->
             Logger.log(TAG, "selectedCountry observer: '$country'")
             updateCountryFilterChip(country)
+            // 🆕 v23.4.9 (02.12.2026): обновить emptyState под фильтр
+            updateEmptyStateText(viewModel.currentFolderName.value)
         }
     }
 
@@ -1027,11 +995,16 @@ class RecipeListActivity : AppCompatActivity() {
         val list = ArrayList<RecipeCatalogAdapter.RecipeCatalogItem>(
             folders.size + recipes.size
         )
+        val selectedCountry = viewModel.selectedCountry.value
         folders.forEach { folder ->
+            val filteredCount = folderCuisineCounts?.get(folder.id)
             list.add(
                 RecipeCatalogAdapter.RecipeCatalogItem.Folder(
                     folder = folder,
-                    recipesCount = folderRecipeCounts[folder.id] ?: 0
+                    recipesCount = folderRecipeCounts[folder.id] ?: 0,
+                    // 🆕 v23.4.9 (02.12.2026): счётчик кухни и подпись страны
+                    cuisineFilteredCount = filteredCount,
+                    countryLabel = if (filteredCount != null) selectedCountry else null
                 )
             )
         }
@@ -1040,14 +1013,12 @@ class RecipeListActivity : AppCompatActivity() {
                 RecipeCatalogAdapter.RecipeCatalogItem.Recipe(
                     recipe = item.recipe,
                     photoFile = item.photoFile,
-                    // 🆕 v23.4.9 (28.11.2026): путь к папке (только в результатах поиска)
                     folderPath = item.folderPath
                 )
             )
         }
         adapter.submitList(list)
 
-        // 🆕 v23.4.9 (28.11.2026): после смены сортировки — прокрутить в начало.
         if (pendingScrollToTop) {
             pendingScrollToTop = false
             binding.rvRecipes.post {
@@ -1063,7 +1034,6 @@ class RecipeListActivity : AppCompatActivity() {
         binding.rvRecipes.visibility = if (hasItems) View.VISIBLE else View.GONE
         binding.emptyState.visibility =
             if (isEmpty && !loading) View.VISIBLE else View.GONE
-        // 🆕 v23.4.9: показываем кнопку сортировки, если есть элементы
         binding.btnSort.visibility =
             if (hasItems) View.VISIBLE else View.GONE
     }
