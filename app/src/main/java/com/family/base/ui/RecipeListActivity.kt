@@ -449,7 +449,7 @@ class RecipeListActivity : AppCompatActivity() {
         val layout = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             val pad = (16 * resources.displayMetrics.density).toInt()
-            setPadding(pad, pad, pad, pad)
+            setPadding(pad, pad, pad, (16 * resources.displayMetrics.density).toInt())
         }
 
         val titleView = TextView(this).apply {
@@ -577,7 +577,21 @@ class RecipeListActivity : AppCompatActivity() {
             .show()
     }
 
+    /**
+     * 🆕 v23.4.9 (03.12.2026): запрет создания рецепта в корне «Моих рецептов».
+     * currentFolderIdLive.value == null при source == SOURCE_USER — это корень.
+     * Папки создавать в корне можно (долгий FAB не задет).
+     * «Рецепты ИИ» не трогаем — отложено.
+     */
     private fun openCreateRecipe() {
+        if (source == RecipeEntity.SOURCE_USER && viewModel.currentFolderIdLive.value == null) {
+            Toast.makeText(
+                this,
+                "В корне создание рецепта запрещено! Выберете/создайте папку!",
+                Toast.LENGTH_SHORT
+            ).show()
+            return
+        }
         Logger.log(TAG, "openCreateRecipe: source=$source, folderId=${viewModel.currentFolderIdLive.value}")
         val intent = Intent(this, RecipeEditActivity::class.java).apply {
             putExtra(RecipeEditActivity.EXTRA_SOURCE, source)
