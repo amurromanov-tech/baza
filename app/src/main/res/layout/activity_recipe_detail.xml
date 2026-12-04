@@ -59,18 +59,7 @@
                         tools:text="🌍 Итальянская"
                         tools:visibility="visible" />
 
-                    <!-- 2. Описание / шаги / ингредиенты -->
-                    <TextView
-                        android:id="@+id/tvDescription"
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:layout_marginTop="12dp"
-                        android:lineSpacingMultiplier="1.15"
-                        android:textColor="?android:attr/textColorPrimary"
-                        android:textSize="15sp"
-                        tools:text="Молоко, мука, яйца, сахар, соль. Жарить на разогретой сковороде." />
-
-                    <!-- 3. Путь (местонахождение) -->
+                    <!-- 2. Путь (местонахождение) -->
                     <TextView
                         android:id="@+id/tvPath"
                         android:layout_width="match_parent"
@@ -81,7 +70,7 @@
                         android:textSize="14sp"
                         tools:text="📂 Корень / Мои рецепты / Выпечка" />
 
-                    <!-- 4. Сетка медиа (фото и видео по 3 в ряд) -->
+                    <!-- 3. Сетка медиа (фото и видео по 3 в ряд) -->
                     <androidx.recyclerview.widget.RecyclerView
                         android:id="@+id/mediaGrid"
                         android:layout_width="match_parent"
@@ -90,6 +79,17 @@
                         android:nestedScrollingEnabled="false"
                         android:visibility="gone"
                         tools:visibility="visible" />
+
+                    <!-- 4. Описание / шаги / ингредиенты -->
+                    <TextView
+                        android:id="@+id/tvDescription"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="12dp"
+                        android:lineSpacingMultiplier="1.15"
+                        android:textColor="?android:attr/textColorPrimary"
+                        android:textSize="15sp"
+                        tools:text="Молоко, мука, яйца, сахар, соль. Жарить на разогретой сковороде." />
 
                     <!-- 5. Кнопки действий (как в карточке предмета) -->
                     <TextView
@@ -112,10 +112,12 @@
                             android:layout_weight="1"
                             android:gravity="center"
                             android:orientation="vertical">
+
                             <com.google.android.material.button.MaterialButton
                                 android:id="@+id/btnActionEdit"
                                 style="@style/RoundActionButton.Edit"
                                 android:text="✏️" />
+
                             <TextView
                                 style="@style/RoundActionLabel"
                                 android:layout_width="wrap_content"
@@ -129,10 +131,12 @@
                             android:layout_weight="1"
                             android:gravity="center"
                             android:orientation="vertical">
+
                             <com.google.android.material.button.MaterialButton
                                 android:id="@+id/btnActionMove"
                                 style="@style/RoundActionButton.Move"
                                 android:text="📁" />
+
                             <TextView
                                 style="@style/RoundActionLabel"
                                 android:layout_width="wrap_content"
@@ -146,10 +150,12 @@
                             android:layout_weight="1"
                             android:gravity="center"
                             android:orientation="vertical">
+
                             <com.google.android.material.button.MaterialButton
                                 android:id="@+id/btnActionDelete"
                                 style="@style/RoundActionButton.Delete"
                                 android:text="🗑" />
+
                             <TextView
                                 style="@style/RoundActionLabel"
                                 android:layout_width="wrap_content"
@@ -173,11 +179,7 @@
                         android:layout_height="16dp" />
 
                 </LinearLayout>
-
             </androidx.core.widget.NestedScrollView>
-
         </androidx.swiperefreshlayout.widget.SwipeRefreshLayout>
-
     </LinearLayout>
-
 </androidx.coordinatorlayout.widget.CoordinatorLayout>
