@@ -17,6 +17,7 @@ import com.family.base.util.Logger
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.io.File
 
 /**
  * 🆕 v23.4.9: ViewModel экрана файлового менеджера.
@@ -38,6 +39,11 @@ import kotlinx.coroutines.withContext
  * 🆕 v23.4.9 (03.12.2026): в листинг передаётся имя текущего пользователя
  * приложения (TokenStorage.getCurrentUser()), чтобы репозиторий отфильтровал
  * личные папки (PAPA видит только Алексей).
+ * 
+ * 🆕 v24.1.11 (04.12.2026): скачивание ПОТОКОМ с прогрессом.
+ * Раньше downloadFile() тянул файл в ByteArray → на 1.6 ГБ Android убивал
+ * процесс (OutOfMemoryError). Теперь файл пишется сразу на диск кусками
+ * по 64 КБ, память не растёт, есть колбэк прогресса.
  */
 class FileManagerViewModel(application: Application) : AndroidViewModel(application) {
     
@@ -74,6 +80,9 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
     
     /** Защита от параллельных загрузок. */
     private var loadingInProgress: Boolean = false
+    
+    /** 🆕 v24.1.11: защита от двойного нажатия «Скачать». */
+    private var downloadInProgress: Boolean = false
     
     /**
      * 🆕 v23.4.9 (03.12.2026): текущий пользователь приложения.
@@ -240,10 +249,50 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
     }
     
     // ============================================================
+    // 🆕 v24.1.11: ИСТОЧНИК ДЛЯ СТРИМИНГА (плеер без скачивания)
+    // ============================================================
+    
+    /**
+     * 🆕 v24.1.11 (04.12.2026): URL файла для ExoPlayer.
+     * null — если креды WebDAV не заданы.
+     */
+    fun getStreamUrl(item: FileManagerItem): String? {
+        val url = repository.buildFileUrl(item.path)
+        Logger.log(TAG, "getStreamUrl: '${item.name}' → ${if (url == null) "null" else "OK"}")
+        return url
+    }
+    
+    /**
+     * 🆕 v24.1.11 (04.12.2026): заголовок Basic Auth для ExoPlayer.
+     */
+    fun getAuthHeader(): String? = repository.getAuthorizationHeader()
+    
+    // ============================================================
     // СКАЧИВАНИЕ ФАЙЛА
     // ============================================================
     
+    /**
+     * Скачивание файла в Downloads/BAZA.
+     * 🆕 v24.1.11: без прогресса — тонкая обёртка над потоковым методом.
+     */
     fun downloadFile(item: FileManagerItem, onResult: (Boolean, String?) -> Unit) {
+        downloadFileStreaming(item, null, onResult)
+    }
+    
+    /**
+     * 🆕 v24.1.11 (04.12.2026): скачивание ПОТОКОМ с прогрессом.
+     * Файл пишется на диск кусками — память не растёт, 1.6 ГБ безопасно.
+     *
+     * @param onProgress вызывается в ФОНОВОМ потоке (Dispatchers.IO):
+     *        (скачано байт, всего байт). total == -1, если сервер
+     *        не прислал размер. UI обновляй через runOnUiThread.
+     * @param onResult вызывается в главном потоке: (успех, текст ошибки).
+     */
+    fun downloadFileStreaming(
+        item: FileManagerItem,
+        onProgress: ((downloadedBytes: Long, totalBytes: Long) -> Unit)?,
+        onResult: (Boolean, String?) -> Unit
+    ) {
         if (item.isFolder) {
             Logger.log(TAG, "downloadFile: cannot download folder '${item.name}'")
             onResult(false, "Нельзя скачать папку")
@@ -256,58 +305,87 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
             return
         }
         
+        if (downloadInProgress) {
+            Logger.log(TAG, "downloadFile: already downloading, skip")
+            onResult(false, "Уже идёт скачивание")
+            return
+        }
+        
+        val targetFile = buildDownloadsTarget(item.name)
+        if (targetFile == null) {
+            Logger.log(TAG, "downloadFile: cannot create target for '${item.name}'")
+            onResult(false, "Не удалось создать папку Downloads/BAZA")
+            return
+        }
+        
+        downloadInProgress = true
+        
         viewModelScope.launch {
-            _isLoading.value = true
+            Logger.log(TAG, "downloadFile START: '${item.name}' → ${targetFile.absolutePath}")
             
-            val bytes = repository.downloadFile(item.path)
-            
-            _isLoading.value = false
-            
-            if (bytes != null) {
-                val saved = withContext(Dispatchers.IO) {
-                    saveToDownloads(bytes, item.name)
+            val success = repository.downloadFileToFile(
+                path = item.path,
+                targetFile = targetFile,
+                onProgress = { downloaded, total ->
+                    onProgress?.invoke(downloaded, total)
                 }
-                if (saved) {
-                    Logger.log(TAG, "downloadFile OK: '${item.name}' (${bytes.size} bytes)")
+            )
+            
+            downloadInProgress = false
+            
+            if (success) {
+                withContext(Dispatchers.IO) {
+                    scanFile(targetFile)
+                }
+                Logger.log(TAG, "downloadFile OK: '${item.name}' (${targetFile.length()} bytes)")
+                withContext(Dispatchers.Main) {
                     onResult(true, null)
-                } else {
-                    Logger.log(TAG, "downloadFile: failed to save '${item.name}'")
-                    onResult(false, "Не удалось сохранить файл")
                 }
             } else {
-                Logger.log(TAG, "downloadFile: bytes is null for '${item.name}'")
-                onResult(false, "Не удалось скачать файл")
+                Logger.log(TAG, "downloadFile FAILED: '${item.name}'")
+                withContext(Dispatchers.Main) {
+                    onResult(false, "Не удалось скачать файл")
+                }
             }
         }
     }
     
-    private fun saveToDownloads(bytes: ByteArray, fileName: String): Boolean {
+    /**
+     * 🆕 v24.1.11: цель для скачивания — Downloads/BAZA/<имя>.
+     * Папка создаётся при необходимости.
+     */
+    private fun buildDownloadsTarget(fileName: String): File? {
         return try {
-            val context = getApplication<Application>().applicationContext
             val downloadsDir = android.os.Environment.getExternalStoragePublicDirectory(
                 android.os.Environment.DIRECTORY_DOWNLOADS
             )
-            val bazaDir = java.io.File(downloadsDir, "BAZA")
-            if (!bazaDir.exists()) bazaDir.mkdirs()
-            
-            val targetFile = java.io.File(bazaDir, fileName)
-            java.io.FileOutputStream(targetFile).use { out ->
-                out.write(bytes)
-                out.flush()
+            val bazaDir = File(downloadsDir, "BAZA")
+            if (!bazaDir.exists() && !bazaDir.mkdirs()) {
+                Logger.log(TAG, "buildDownloadsTarget: cannot create ${bazaDir.absolutePath}")
+                return null
             }
-            
+            File(bazaDir, fileName)
+        } catch (e: Exception) {
+            Logger.log(TAG, "buildDownloadsTarget error: ${e.message}", e)
+            null
+        }
+    }
+    
+    /**
+     * 🆕 v24.1.11: чтобы файл сразу появился в «Загрузках» и галерее.
+     */
+    private fun scanFile(file: File) {
+        try {
+            val context = getApplication<Application>().applicationContext
             android.media.MediaScannerConnection.scanFile(
                 context,
-                arrayOf(targetFile.absolutePath),
+                arrayOf(file.absolutePath),
                 null,
                 null
             )
-            
-            Logger.log(TAG, "saveToDownloads: OK ${targetFile.absolutePath}")
-            true
+            Logger.log(TAG, "scanFile: OK ${file.absolutePath}")
         } catch (e: Exception) {
-            Logger.log(TAG, "saveToDownloads error: ${e.message}", e)
-            false
+            Logger.log(TAG, "scanFile error: ${e.message}", e)
         }
     }
     
