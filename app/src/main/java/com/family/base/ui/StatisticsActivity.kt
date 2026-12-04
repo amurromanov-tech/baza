@@ -46,7 +46,6 @@ class StatisticsActivity : AppCompatActivity() {
         val adapter = ArrayAdapter(this, android.R.layout.simple_spinner_item, periods)
         adapter.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item)
         binding.spinnerPeriod.adapter = adapter
-
         binding.spinnerPeriod.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
             override fun onItemSelected(parent: AdapterView<*>?, view: View?, position: Int, id: Long) {
                 loadStatistics(position)
@@ -78,6 +77,8 @@ class StatisticsActivity : AppCompatActivity() {
         binding.cardOther.setOnClickListener {
             openRootFolder("thing")
         }
+
+        // 💆 Услуги — карточка НЕКЛИКАБЕЛЬНАЯ (без обработчика)
 
         // 🤝 Выдано → LentItemsActivity
         binding.cardLent.setOnClickListener {
@@ -114,16 +115,22 @@ class StatisticsActivity : AppCompatActivity() {
 
                 var foodSum = 0.0
                 var medicineSum = 0.0
+                var servicesSum = 0.0
                 var otherSum = 0.0
                 var totalActiveSum = 0.0
 
                 items.forEach { item ->
                     val price = item.price ?: 0.0
                     val sum = price * item.quantity
-
                     when (item.itemType) {
                         "food" -> foodSum += sum
                         "medicine" -> medicineSum += sum
+                        // 🆕 v23.4.9 (04.12.2026): услуги — отдельная категория
+                        "other" -> if (item.itemSubtype == "other_service") {
+                            servicesSum += sum
+                        } else {
+                            otherSum += sum
+                        }
                         else -> otherSum += sum
                     }
                     totalActiveSum += sum
@@ -150,6 +157,7 @@ class StatisticsActivity : AppCompatActivity() {
                 // ===== ВЫВОД =====
                 binding.tvFoodSum.text = formatMoney(foodSum)
                 binding.tvMedicineSum.text = formatMoney(medicineSum)
+                binding.tvServicesSum.text = formatMoney(servicesSum)
                 binding.tvOtherSum.text = formatMoney(otherSum)
 
                 // ИТОГО В БАЗЕ (яркое)
@@ -178,7 +186,6 @@ class StatisticsActivity : AppCompatActivity() {
     private fun getPeriodRange(periodIndex: Int): Pair<Long, Long> {
         val calendar = Calendar.getInstance()
         val endDate = System.currentTimeMillis()
-
         val startDate = when (periodIndex) {
             0 -> 0L // За всё время
             1 -> { // За сегодня
@@ -202,7 +209,6 @@ class StatisticsActivity : AppCompatActivity() {
             }
             else -> 0L
         }
-
         return Pair(startDate, endDate)
     }
 
