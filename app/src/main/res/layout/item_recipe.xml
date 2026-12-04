@@ -24,26 +24,14 @@
             android:layout_height="match_parent"
             android:background="@color/colorPrimary" />
 
-        <ImageView
-            android:id="@+id/ivRecipePhoto"
-            android:layout_width="88dp"
-            android:layout_height="88dp"
-            android:layout_margin="8dp"
-            android:contentDescription="Фото рецепта"
-            android:scaleType="centerCrop"
-            android:src="@drawable/ic_item_default" />
-
         <LinearLayout
             android:layout_width="0dp"
             android:layout_height="wrap_content"
             android:layout_weight="1"
-            android:layout_gravity="center_vertical"
             android:orientation="vertical"
-            android:paddingStart="0dp"
-            android:paddingEnd="12dp"
-            android:paddingTop="10dp"
-            android:paddingBottom="10dp">
+            android:padding="12dp">
 
+            <!-- 1. Название -->
             <TextView
                 android:id="@+id/tvRecipeTitle"
                 android:layout_width="match_parent"
@@ -55,12 +43,12 @@
                 android:textStyle="bold"
                 tools:text="Блины классические" />
 
-            <!-- 🆕 v23.4.9: Страна кухни -->
+            <!-- 2. Страна -->
             <TextView
                 android:id="@+id/tvRecipeCountry"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:layout_marginTop="2dp"
+                android:layout_marginTop="4dp"
                 android:ellipsize="end"
                 android:maxLines="1"
                 android:textColor="?android:attr/textColorSecondary"
@@ -68,7 +56,7 @@
                 android:textStyle="italic"
                 tools:text="🌍 Русская кухня" />
 
-            <!-- 🆕 v23.4.9 (28.11.2026): Путь к папке (только в результатах поиска) -->
+            <!-- 3. Путь (каталог) -->
             <TextView
                 android:id="@+id/tvRecipeFolderPath"
                 android:layout_width="match_parent"
@@ -82,17 +70,29 @@
                 tools:text="📁 Супы / Первые блюда"
                 tools:visibility="visible" />
 
+            <!-- 4. Фото/видео -->
+            <ImageView
+                android:id="@+id/ivRecipePhoto"
+                android:layout_width="match_parent"
+                android:layout_height="160dp"
+                android:layout_marginTop="8dp"
+                android:contentDescription="Фото рецепта"
+                android:scaleType="centerCrop"
+                android:src="@drawable/ic_item_default" />
+
+            <!-- 5. Описание -->
             <TextView
                 android:id="@+id/tvRecipeDescription"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:layout_marginTop="4dp"
+                android:layout_marginTop="8dp"
                 android:ellipsize="end"
-                android:maxLines="2"
+                android:maxLines="3"
                 android:textColor="?android:attr/textColorSecondary"
                 android:textSize="13sp"
                 tools:text="Молоко, мука, яйца, сахар, соль. Жарить на разогретой сковороде." />
 
+            <!-- Мета-информация (оставлена перед действиями для контекста) -->
             <TextView
                 android:id="@+id/tvRecipeMeta"
                 android:layout_width="match_parent"
@@ -104,7 +104,7 @@
                 android:textSize="12sp"
                 tools:text="🤖 ИИ · 12.11.2026 · 📷 3 · 🎬 1" />
 
-            <!-- 🆕 v23.4.9: Кнопки лайк/дизлайк/приготовлено -->
+            <!-- 6. Действия -->
             <LinearLayout
                 android:id="@+id/llRecipeActions"
                 android:layout_width="match_parent"
@@ -163,6 +163,7 @@
                     android:textSize="13sp"
                     tools:text="🍳 5" />
             </LinearLayout>
+
         </LinearLayout>
     </LinearLayout>
 </androidx.cardview.widget.CardView>
