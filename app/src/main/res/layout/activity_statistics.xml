@@ -57,7 +57,6 @@
         <!-- ============================================================ -->
         <!-- КАТЕГОРИИ -->
         <!-- ============================================================ -->
-
         <!-- Продукты -->
         <androidx.cardview.widget.CardView
             android:id="@+id/cardFood"
@@ -147,6 +146,41 @@
                     android:text="›"
                     android:textSize="22sp"
                     android:textColor="#BDBDBD" />
+            </LinearLayout>
+        </androidx.cardview.widget.CardView>
+
+        <!-- 🆕 v23.4.9 (04.12.2026): Услуги -->
+        <androidx.cardview.widget.CardView
+            android:id="@+id/cardServices"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginBottom="12dp"
+            app:cardCornerRadius="8dp"
+            app:cardElevation="2dp">
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:orientation="horizontal"
+                android:padding="16dp"
+                android:gravity="center_vertical">
+
+                <TextView
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1"
+                    android:text="💆 Услуги"
+                    android:textSize="16sp"
+                    android:textStyle="bold" />
+
+                <TextView
+                    android:id="@+id/tvServicesSum"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:text="0 ₽"
+                    android:textSize="18sp"
+                    android:textColor="#9C27B0"
+                    android:textStyle="bold" />
             </LinearLayout>
         </androidx.cardview.widget.CardView>
 
