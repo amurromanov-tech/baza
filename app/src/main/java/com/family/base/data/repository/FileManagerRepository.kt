@@ -3,6 +3,7 @@ package com.family.base.data.repository
 import android.util.Base64
 import android.util.Xml
 import org.xmlpull.v1.XmlPullParser
+import com.family.base.AppUser
 import com.family.base.BaseApplication
 import com.family.base.Config
 import com.family.base.data.local.AppDatabase
@@ -36,6 +37,11 @@ import java.util.concurrent.TimeUnit
  * (Rclone маппит E:\BAZA-Sync как корень, поэтому путь без префикса BAZA-Sync).
  * 
  * Аутентификация: Basic Auth (Config.LOCAL_WEBDAV_USER / LOCAL_WEBDAV_PASSWORD).
+ * 
+ * 🆕 v23.4.9 (03.12.2026): личные папки. Листинг фильтруется по текущему
+ * пользователю приложения (AppUser.privateItemNames): папка "PAPA" видна
+ * только Алексею, остальным в списке не показывается. Фильтр живёт здесь,
+ * а не в UI, чтобы не зависеть от того, какой экран запросил листинг.
  */
 class FileManagerRepository(
     private val db: AppDatabase
@@ -104,10 +110,19 @@ class FileManagerRepository(
      * Листинг папки через WebDAV PROPFIND.
      * Возвращает ВСЕ элементы сразу (без пагинации).
      * 
+     * 🆕 v23.4.9 (03.12.2026): из результата выкидываются личные папки,
+     * которые этому пользователю видеть нельзя (см. AppUser.canSeePrivateItem).
+     * 
      * @param path абсолютный путь на WebDAV, например "/FileManager" или "/FileManager/Документы".
+     * @param viewerName имя текущего пользователя приложения — значение
+     *        TokenStorage.getCurrentUser() (НЕ getUserDisplayName()).
+     *        null / неизвестное имя → личные папки не показываются (безопасный дефолт).
      * @return список элементов (папки + файлы) или ошибка.
      */
-    suspend fun listAll(path: String): Result<List<FileManagerItem>> = withContext(Dispatchers.IO) {
+    suspend fun listAll(
+        path: String,
+        viewerName: String? = null
+    ): Result<List<FileManagerItem>> = withContext(Dispatchers.IO) {
         try {
             val auth = getBasicAuthHeader()
                 ?: return@withContext Result.failure(
@@ -117,7 +132,7 @@ class FileManagerRepository(
             val encodedPath = encodeWebDavPath(path)
             val url = "${Config.LOCAL_WEBDAV_URL.trimEnd('/')}$encodedPath"
             
-            Logger.log(TAG, "listAll: url=$url")
+            Logger.log(TAG, "listAll: url=$url, viewer=${viewerName ?: "неизвестен"}")
             
             // PROPFIND-запрос с XML-телом
             val propfindBody = """
@@ -160,10 +175,24 @@ class FileManagerRepository(
                 )
             }
             
-            val items = parsePropfindResponse(body, path)
+            val parsedItems = parsePropfindResponse(body, path)
+            
+            // 🆕 v23.4.9 (03.12.2026): скрываем личные папки от остальных.
+            // Фильтр ДО сортировки, чтобы не тратить время на ненужные элементы.
+            val visibleItems = parsedItems.filter { item ->
+                AppUser.canSeePrivateItem(item.name, viewerName)
+            }
+            val hiddenCount = parsedItems.size - visibleItems.size
+            if (hiddenCount > 0) {
+                Logger.log(
+                    TAG,
+                    "listAll: скрыто личных элементов: $hiddenCount " +
+                        "(viewer=${viewerName ?: "неизвестен"})"
+                )
+            }
             
             // Сортировка: папки первыми, потом файлы, внутри — по имени (case-insensitive)
-            val sorted = items.sortedWith(
+            val sorted = visibleItems.sortedWith(
                 compareBy<FileManagerItem> { if (it.isFolder) 0 else 1 }
                     .thenBy { it.name.lowercase() }
             )
