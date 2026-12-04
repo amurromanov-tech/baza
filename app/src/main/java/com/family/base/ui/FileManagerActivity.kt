@@ -1,6 +1,6 @@
 package com.family.base.ui
 
-import android.content.ActivityNotFoundException
+import android.app.ActivityNotFoundException
 import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
@@ -25,7 +25,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
-import java.io.FileOutputStream
+import java.util.Locale
 
 /**
  * 🆕 v23.4.9: экран файлового менеджера «📁 Файловый менеджер».
@@ -38,12 +38,18 @@ import java.io.FileOutputStream
  * 
  * Навигация:
  * - Клик по папке → новая FileManagerActivity с путём подпапки
- * - Клик по файлу → скачать в cacheDir + открыть через FileProvider
+ * - Клик по видео → VideoPlayerActivity, играет ПО URL (без скачивания)
+ * - Клик по прочим файлам → скачивание потоком в cacheDir + FileProvider
  * - Долгий клик → меню действий
  * - Кнопка "Назад" в toolbar → родительская папка (или finish, если в корне)
  * 
- * ⚠️ Для открытия файлов через FileProvider нужно, чтобы FileProvider
- * был настроен в AndroidManifest.xml. Если его нет — добавим отдельным шагом.
+ * 🆕 v24.1.11 (04.12.2026): ФИКС БОЛЬШИХ ФАЙЛОВ.
+ * Раньше openFile() качал файл целиком в ByteArray → 1.6 ГБ роняли приложение
+ * (OutOfMemoryError, процесс убивался молча). Теперь:
+ *  - видео (mp4/mkv/webm/mov/3gp/m4v) вообще НЕ скачивается — ExoPlayer
+ *    играет по URL с заголовком Basic Auth (VideoPlayerActivity);
+ *  - прочие файлы качаются ПОТОКОМ в cacheDir (без памяти);
+ *  - «💾 Скачать» качает потоком в Downloads/BAZA с диалогом прогресса.
  */
 class FileManagerActivity : AppCompatActivity() {
     
@@ -51,6 +57,15 @@ class FileManagerActivity : AppCompatActivity() {
         private const val TAG = "FileManagerActivity"
         const val EXTRA_PATH = "file_manager_path"
         private const val ZEROTIER_PACKAGE = "com.zerotier.one"
+        
+        /**
+         * 🆕 v24.1.11: контейнеры, которые ExoPlayer играет напрямую из сети.
+         * AVI сюда НЕ входит — ExoPlayer его не поддерживает,
+         * такие файлы скачиваем и отдаём системному плееру.
+         */
+        private val STREAMABLE_VIDEO_EXTENSIONS = setOf(
+            "mp4", "m4v", "mkv", "webm", "mov", "3gp", "ts", "m3u8"
+        )
     }
     
     private lateinit var binding: ActivityFileManagerBinding
@@ -252,6 +267,10 @@ class FileManagerActivity : AppCompatActivity() {
         startActivity(intent)
     }
     
+    // ============================================================
+    // ОТКРЫТИЕ ФАЙЛА
+    // ============================================================
+    
     private fun openFile(item: FileManagerItem) {
         Logger.log(TAG, "openFile: ${item.name} (${item.path})")
         
@@ -260,30 +279,77 @@ class FileManagerActivity : AppCompatActivity() {
             return
         }
         
-        // Скачиваем во временный файл в cacheDir и открываем через FileProvider
+        val ext = item.name.substringAfterLast('.', "").lowercase()
+        
+        // 🆕 v24.1.11: видео — сразу в плеер по URL, без скачивания.
+        if (ext in STREAMABLE_VIDEO_EXTENSIONS) {
+            openVideoStream(item)
+            return
+        }
+        
+        // Остальные файлы — потоком в cacheDir, затем FileProvider.
+        openLocalFile(item)
+    }
+    
+    /**
+     * 🆕 v24.1.11 (04.12.2026): открыть видео в ExoPlayer по URL WebDAV.
+     * Файл НЕ скачивается: 1.6 ГБ играет стримом, seek работает.
+     */
+    private fun openVideoStream(item: FileManagerItem) {
+        val url = viewModel.getStreamUrl(item)
+        if (url.isNullOrEmpty()) {
+            Logger.log(TAG, "openVideoStream: url is null, fallback to download")
+            openLocalFile(item)
+            return
+        }
+        
+        Logger.log(TAG, "openVideoStream: '${item.name}' → ${VideoPlayerActivity::class.java.simpleName}")
+        
+        val intent = Intent(this, VideoPlayerActivity::class.java).apply {
+            putExtra(VideoPlayerActivity.EXTRA_URL, url)
+            putExtra(VideoPlayerActivity.EXTRA_TITLE, item.name)
+            putExtra(VideoPlayerActivity.EXTRA_MIME, getMimeType(item.name))
+            putExtra(VideoPlayerActivity.EXTRA_AUTH_HEADER, viewModel.getAuthHeader())
+            // galleryPath НЕ передаём: «Сохранить видео» в этом экране не нужно —
+            // скачивание доступно из долгого нажатия в файловом менеджере.
+        }
+        startActivity(intent)
+    }
+    
+    /**
+     * 🆕 v24.1.11 (04.12.2026): скачать файл ПОТОКОМ в cacheDir и открыть
+     * системным приложением через FileProvider. Память не используется.
+     */
+    private fun openLocalFile(item: FileManagerItem) {
         lifecycleScope.launch {
-            val bytes = withContext(Dispatchers.IO) {
-                FileManagerRepository(AppDatabase.getInstance(applicationContext))
-                    .downloadFile(item.path)
+            val tempFile = withContext(Dispatchers.IO) {
+                try {
+                    val dir = File(cacheDir, "file_manager")
+                    if (!dir.exists()) dir.mkdirs()
+                    val target = File(dir, item.name)
+                    
+                    Logger.log(TAG, "openLocalFile: downloading '${item.name}' → ${target.absolutePath}")
+                    
+                    val ok = FileManagerRepository(AppDatabase.getInstance(applicationContext))
+                        .downloadFileToFile(item.path, target)
+                    
+                    if (ok) target else null
+                } catch (e: Exception) {
+                    Logger.log(TAG, "openLocalFile error: ${e.message}", e)
+                    null
+                }
             }
             
-            if (bytes == null) {
-                Toast.makeText(this@FileManagerActivity, "Не удалось скачать файл", Toast.LENGTH_SHORT).show()
+            if (tempFile == null) {
+                Toast.makeText(
+                    this@FileManagerActivity,
+                    "Не удалось скачать файл",
+                    Toast.LENGTH_SHORT
+                ).show()
                 return@launch
             }
             
             try {
-                val cacheDir = File(cacheDir, "file_manager")
-                if (!cacheDir.exists()) cacheDir.mkdirs()
-                
-                val tempFile = File(cacheDir, item.name)
-                withContext(Dispatchers.IO) {
-                    FileOutputStream(tempFile).use { out ->
-                        out.write(bytes)
-                        out.flush()
-                    }
-                }
-                
                 val uri = FileProvider.getUriForFile(
                     this@FileManagerActivity,
                     "${packageName}.fileprovider",
@@ -298,11 +364,16 @@ class FileManagerActivity : AppCompatActivity() {
                 
                 try {
                     startActivity(intent)
+                    Logger.log(TAG, "openLocalFile: launched for '${item.name}' (mime=$mime)")
                 } catch (e: ActivityNotFoundException) {
-                    Toast.makeText(this@FileManagerActivity, "Нет приложения для открытия файла", Toast.LENGTH_LONG).show()
+                    Toast.makeText(
+                        this@FileManagerActivity,
+                        "Нет приложения для открытия файла",
+                        Toast.LENGTH_LONG
+                    ).show()
                 }
             } catch (e: Exception) {
-                Logger.log(TAG, "openFile error: ${e.message}", e)
+                Logger.log(TAG, "openLocalFile error: ${e.message}", e)
                 Toast.makeText(this@FileManagerActivity, "Ошибка открытия файла", Toast.LENGTH_SHORT).show()
             }
         }
@@ -321,6 +392,8 @@ class FileManagerActivity : AppCompatActivity() {
             "webm" -> "video/webm"
             "avi" -> "video/x-msvideo"
             "mov" -> "video/quicktime"
+            "3gp" -> "video/3gpp"
+            "ts" -> "video/mp2t"
             "mp3" -> "audio/mpeg"
             "wav" -> "audio/wav"
             "pdf" -> "application/pdf"
@@ -333,6 +406,10 @@ class FileManagerActivity : AppCompatActivity() {
             else -> "*/*"
         }
     }
+    
+    // ============================================================
+    // МЕНЮ ДЕЙСТВИЙ
+    // ============================================================
     
     private fun showFolderActions(item: FileManagerItem) {
         val items = arrayOf("Переименовать", "Удалить")
@@ -363,16 +440,69 @@ class FileManagerActivity : AppCompatActivity() {
             .show()
     }
     
+    /**
+     * 🆕 v24.1.11 (04.12.2026): скачивание ПОТОКОМ с прогрессом.
+     * Раньше 1.6 ГБ уходили в ByteArray и роняли приложение.
+     */
     private fun downloadFile(item: FileManagerItem) {
         Logger.log(TAG, "downloadFile: ${item.name}")
-        viewModel.downloadFile(item) { success, error ->
-            runOnUiThread {
-                if (success) {
-                    Toast.makeText(this, "Файл сохранён в Downloads/BAZA", Toast.LENGTH_LONG).show()
-                } else {
-                    Toast.makeText(this, error ?: "Не удалось скачать", Toast.LENGTH_SHORT).show()
+        
+        val dialog = AlertDialog.Builder(this)
+            .setTitle("Скачивание")
+            .setMessage("0 %")
+            .setCancelable(false)
+            .setNegativeButton("Скрыть", null)
+            .create()
+        dialog.show()
+        
+        viewModel.downloadFileStreaming(
+            item = item,
+            onProgress = { downloaded, total ->
+                // Колбэк приходит из фонового потока — обновляем UI через runOnUiThread.
+                runOnUiThread {
+                    if (dialog.isShowing) {
+                        dialog.setMessage(formatProgress(downloaded, total))
+                    }
+                }
+            },
+            onResult = { success, error ->
+                runOnUiThread {
+                    if (dialog.isShowing) dialog.dismiss()
+                    if (success) {
+                        Toast.makeText(
+                            this,
+                            "Файл сохранён в Downloads/BAZA",
+                            Toast.LENGTH_LONG
+                        ).show()
+                    } else {
+                        Toast.makeText(
+                            this,
+                            error ?: "Не удалось скачать",
+                            Toast.LENGTH_SHORT
+                        ).show()
+                    }
                 }
             }
+        )
+    }
+    
+    /**
+     * 🆕 v24.1.11: текст прогресса — «45 % (312 из 1600 МБ)».
+     */
+    private fun formatProgress(downloadedBytes: Long, totalBytes: Long): String {
+        val downloadedMb = downloadedBytes / (1024.0 * 1024.0)
+        return if (totalBytes > 0) {
+            val totalMb = totalBytes / (1024.0 * 1024.0)
+            val percent = (downloadedBytes * 100 / totalBytes).toInt()
+            String.format(
+                Locale.getDefault(),
+                "%d %% (%.0f из %.0f МБ)",
+                percent,
+                downloadedMb,
+                totalMb
+            )
+        } else {
+            String.format(Locale.getDefault(), "%.0f МБ", downloadedMb)
         }
     }
     
