@@ -1,6 +1,6 @@
 package com.family.base.ui
 
-import android.app.ActivityNotFoundException
+import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
@@ -303,7 +303,7 @@ class FileManagerActivity : AppCompatActivity() {
             return
         }
         
-        Logger.log(TAG, "openVideoStream: '${item.name}' → ${VideoPlayerActivity::class.java.simpleName}")
+        Logger.log(TAG, "openVideoStream: '${item.name}' → VideoPlayerActivity")
         
         val intent = Intent(this, VideoPlayerActivity::class.java).apply {
             putExtra(VideoPlayerActivity.EXTRA_URL, url)
