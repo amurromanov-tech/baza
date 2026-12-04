@@ -9,6 +9,7 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.LiveData
 import androidx.lifecycle.MutableLiveData
 import androidx.lifecycle.viewModelScope
+import com.family.base.data.TokenStorage
 import com.family.base.data.local.AppDatabase
 import com.family.base.data.model.FileManagerItem
 import com.family.base.data.repository.FileManagerRepository
@@ -33,12 +34,24 @@ import kotlinx.coroutines.withContext
  * - error: текст ошибки
  * - currentPath: текущий путь на WebDAV
  * - isVpnConnected: есть ли VPN-подключение
+ * 
+ * 🆕 v23.4.9 (03.12.2026): в листинг передаётся имя текущего пользователя
+ * приложения (TokenStorage.getCurrentUser()), чтобы репозиторий отфильтровал
+ * личные папки (PAPA видит только Алексей).
  */
 class FileManagerViewModel(application: Application) : AndroidViewModel(application) {
     
     private val TAG = "FileManagerViewModel"
     private val db = AppDatabase.getInstance(application)
     private val repository = FileManagerRepository(db)
+    
+    /**
+     * 🆕 v23.4.9 (03.12.2026): хранилище профиля приложения.
+     * Нужно только для определения «кто смотрит» — фильтр личных папок.
+     * ⚠️ Используем getCurrentUser() (имя профиля приложения: "Алексей"),
+     * НЕ getUserDisplayName() (это имя Яндекс OAuth, к AppUser не относится).
+     */
+    private val tokenStorage = TokenStorage(application)
     
     // ============================================================
     // СОСТОЯНИЕ
@@ -61,6 +74,20 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
     
     /** Защита от параллельных загрузок. */
     private var loadingInProgress: Boolean = false
+    
+    /**
+     * 🆕 v23.4.9 (03.12.2026): текущий пользователь приложения.
+     * Читаем на каждый вызов (не кэшируем в поле) — профиль может
+     * смениться между экранами без пересоздания процесса.
+     * null → личные папки не показываются (безопасный дефолт).
+     */
+    private val currentUserName: String?
+        get() = try {
+            tokenStorage.getCurrentUser()
+        } catch (e: Exception) {
+            Logger.log(TAG, "currentUserName error: ${e.message}")
+            null
+        }
     
     // ============================================================
     // ИНИЦИАЛИЗАЦИЯ
@@ -167,7 +194,9 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
         viewModelScope.launch {
             Logger.log(TAG, "loadAll: path=$path")
             
-            val result = repository.listAll(path)
+            // 🆕 v23.4.9 (03.12.2026): передаём, кто смотрит — репозиторий
+            // отфильтрует личные папки (PAPA видит только Алексей).
+            val result = repository.listAll(path, currentUserName)
             
             loadingInProgress = false
             _isLoading.value = false
