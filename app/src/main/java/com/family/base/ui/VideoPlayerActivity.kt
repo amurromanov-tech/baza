@@ -21,7 +21,9 @@ import androidx.core.content.ContextCompat
 import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
+import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.ui.AspectRatioFrameLayout
 import com.family.base.BaseApplication
 import com.family.base.R
@@ -43,6 +45,15 @@ import kotlinx.coroutines.withContext
  *
  * 🆕 v20.5.14-fix: useController и resizeMode выставляются здесь,
  * в коде, потому что в XML Media3 таких атрибутов нет (это Java-сеттеры).
+ *
+ * 🆕 v24.1.11 (04.12.2026): СТРИМИНГ С WEBDAV (файловый менеджер).
+ *  - Новый необязательный Extra EXTRA_AUTH_HEADER — заголовок Basic Auth.
+ *  - Если он передан, ExoPlayer создаётся через DefaultHttpDataSource
+ *    с этим заголовком, иначе WebDAV ответил бы 401.
+ *  - Без заголовка (галерея Яндекс.Диска) поведение прежнее: обычный
+ *    ExoPlayer.Builder(this).build().
+ *  - Внешний плеер при наличии заголовка не предлагаем — чужое приложение
+ *    не сможет авторизоваться на WebDAV.
  *
  * Что играет:
  *  - MP4, MKV, WebM, 3GP, MOV — ExoPlayer справляется.
@@ -68,9 +79,23 @@ class VideoPlayerActivity : AppCompatActivity() {
         // 🆕 v20.5.15: путь на Диске — для «Сохранить видео».
         const val EXTRA_GALLERY_PATH = "video_gallery_path"
 
+        /**
+         * 🆕 v24.1.11: заголовок авторизации для источника (WebDAV).
+         * Пример: "Basic base64(baza:пароль)". Необязательный.
+         */
+        const val EXTRA_AUTH_HEADER = "video_auth_header"
+
         private const val TAG = "VideoPlayerActivity"
 
         private const val REQ_WRITE_STORAGE = 1002
+
+        /**
+         * 🆕 v24.1.11: таймауты для HTTP-источника.
+         * Файлы по ZeroTier идут медленно — на стандартных значениях
+         * плеер отваливается на буферизации.
+         */
+        private const val HTTP_CONNECT_TIMEOUT_MS = 15_000
+        private const val HTTP_READ_TIMEOUT_MS = 60_000
     }
 
     private lateinit var binding: ActivityVideoPlayerBinding
@@ -82,6 +107,9 @@ class VideoPlayerActivity : AppCompatActivity() {
 
     /** 🆕 v20.5.15: путь на Диске — для сохранения оригинала. */
     private var galleryPath: String? = null
+
+    /** 🆕 v24.1.11: заголовок Basic Auth для WebDAV (null — не нужен). */
+    private var authHeader: String? = null
 
     /** 🆕 v20.5.15: репозиторий и панель сохранения. */
     private lateinit var repository: GalleryRepository
@@ -111,10 +139,12 @@ class VideoPlayerActivity : AppCompatActivity() {
         videoTitle = intent.getStringExtra(EXTRA_TITLE)
         videoMime = intent.getStringExtra(EXTRA_MIME)
         galleryPath = intent.getStringExtra(EXTRA_GALLERY_PATH)
+        authHeader = intent.getStringExtra(EXTRA_AUTH_HEADER)
 
         Logger.log(
             TAG,
-            "onCreate: url=$videoUrl, title=$videoTitle, mime=$videoMime, path=$galleryPath"
+            "onCreate: url=$videoUrl, title=$videoTitle, mime=$videoMime, " +
+                "path=$galleryPath, auth=${if (authHeader.isNullOrEmpty()) "нет" else "есть"}"
         )
 
         if (videoUrl.isNullOrEmpty()) {
@@ -370,7 +400,7 @@ class VideoPlayerActivity : AppCompatActivity() {
     private fun initializePlayer() {
         val url = videoUrl ?: return
 
-        val exoPlayer = ExoPlayer.Builder(this).build()
+        val exoPlayer = buildExoPlayer()
         player = exoPlayer
         binding.playerView.player = exoPlayer
 
@@ -421,6 +451,35 @@ class VideoPlayerActivity : AppCompatActivity() {
         }
     }
 
+    /**
+     * 🆕 v24.1.11 (04.12.2026): сборка ExoPlayer с поддержкой авторизации.
+     *
+     * Без заголовка (галерея) — обычный ExoPlayer, как раньше.
+     * С заголовком (WebDAV файлового менеджера) — HTTP-источник с
+     * Basic Auth, увеличенными таймаутами и разрешёнными редиректами.
+     */
+    private fun buildExoPlayer(): ExoPlayer {
+        val header = authHeader
+        if (header.isNullOrEmpty()) {
+            Logger.log(TAG, "buildExoPlayer: без авторизации (обычный источник)")
+            return ExoPlayer.Builder(this).build()
+        }
+
+        val httpFactory = DefaultHttpDataSource.Factory()
+            .setConnectTimeoutMs(HTTP_CONNECT_TIMEOUT_MS)
+            .setReadTimeoutMs(HTTP_READ_TIMEOUT_MS)
+            .setAllowCrossProtocolRedirects(true)
+            .setDefaultRequestProperties(mapOf("Authorization" to header))
+
+        val mediaSourceFactory = DefaultMediaSourceFactory(httpFactory)
+
+        Logger.log(TAG, "buildExoPlayer: с авторизацией (DefaultHttpDataSource + Authorization)")
+
+        return ExoPlayer.Builder(this)
+            .setMediaSourceFactory(mediaSourceFactory)
+            .build()
+    }
+
     private fun releasePlayer() {
         try {
             binding.playerView.player = null
@@ -440,6 +499,18 @@ class VideoPlayerActivity : AppCompatActivity() {
         val url = videoUrl
         if (url.isNullOrEmpty()) {
             Toast.makeText(this, R.string.video_error, Toast.LENGTH_SHORT).show()
+            return
+        }
+
+        // 🆕 v24.1.11: внешнее приложение не сможет авторизоваться на WebDAV.
+        if (!authHeader.isNullOrEmpty()) {
+            Logger.log(TAG, "openInExternalPlayer: пропускаем — источник требует авторизации")
+            Toast.makeText(
+                this,
+                "Внешний плеер не умеет авторизоваться на ПК. " +
+                    "Скачайте файл и откройте его локально.",
+                Toast.LENGTH_LONG
+            ).show()
             return
         }
 
