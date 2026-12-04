@@ -1,5 +1,6 @@
 package com.family.base.data.repository
 
+import android.net.Uri
 import android.util.Base64
 import android.util.Xml
 import org.xmlpull.v1.XmlPullParser
@@ -52,6 +53,16 @@ import java.util.concurrent.TimeUnit
  *  - buildFileUrl() и getAuthorizationHeader() — ExoPlayer играет прямо по URL;
  *  - downloadFileToFile() — скачивание потоком в файл с прогрессом (без памяти).
  * downloadFile(): ByteArray остаётся для мелких файлов (pdf, docx, картинки).
+ * 
+ * 🆕 v24.1.11-fix (04.12.2026): ФАНТОМНАЯ ПАПКА ВНУТРИ ПАПКИ.
+ * PROPFIND с Depth: 1 возвращает и саму папку. Мы её отбрасывали, сравнивая
+ * href с parentPath, но href приходит URL-кодированным
+ * (".../%D0%9C%D1%83%D0%BB%D1%8C%D1%82..." → "Мульт"), а parentPath — обычным
+ * текстом. Для кириллицы и пробелов строки не совпадали → внутри каждой
+ * папки появлялся её «двойник», а переход в него давал HTTP 404.
+ * Теперь href нормализуется (убирается схема/хост + Uri.decode) перед
+ * сравнением. Дополнительно: 404 трактуется как «папка пуста», а не как
+ * ошибка загрузки.
  */
 class FileManagerRepository(
     private val db: AppDatabase
@@ -145,6 +156,8 @@ class FileManagerRepository(
      * 🆕 v23.4.9 (03.12.2026): из результата выкидываются личные папки,
      * которые этому пользователю видеть нельзя (см. AppUser.canSeePrivateItem).
      * 
+     * 🆕 v24.1.11-fix (04.12.2026): HTTP 404 → папка пуста (не ошибка).
+     * 
      * @param path абсолютный путь на WebDAV, например "/FileManager" или "/FileManager/Документы".
      * @param viewerName имя текущего пользователя приложения — значение
      *        TokenStorage.getCurrentUser() (НЕ getUserDisplayName()).
@@ -188,6 +201,14 @@ class FileManagerRepository(
                 .build()
             
             val response = client.newCall(request).execute()
+            
+            // 🆕 v24.1.11-fix: 404 — папки нет на ПК (удалена или ещё не создана).
+            // Показываем пустую папку, а не красную ошибку загрузки.
+            if (response.code == 404) {
+                Logger.log(TAG, "listAll: HTTP 404 for path=$path → пустая папка")
+                response.close()
+                return@withContext Result.success(emptyList())
+            }
             
             if (!response.isSuccessful) {
                 Logger.log(TAG, "listAll: HTTP ${response.code} for path=$path")
@@ -244,9 +265,16 @@ class FileManagerRepository(
     
     /**
      * Парсит XML-ответ PROPFIND в список FileManagerItem.
+     *
+     * 🆕 v24.1.11-fix: сама папка отбрасывается по НОРМАЛИЗОВАННОМУ href
+     * (Uri.decode + без схемы/хоста). Раньше сравнивали кодированный href
+     * с обычным путём — для кириллицы не совпадало, и папка попадала
+     * в собственный список как «двойник».
      */
     private fun parsePropfindResponse(xml: String, parentPath: String): List<FileManagerItem> {
         val items = mutableListOf<FileManagerItem>()
+        val selfPath = parentPath.trimEnd('/')
+        var skippedSelf = 0
         
         try {
             val parser = Xml.newPullParser()
@@ -296,9 +324,15 @@ class FileManagerRepository(
                         val tagName = parser.name
                         if (tagName == "response" && inResponse) {
                             inResponse = false
-                            // Пропускаем саму папку (её href совпадает с parentPath)
-                            if (currentHref != null && currentHref.trimEnd('/') != parentPath.trimEnd('/')) {
-                                val name = currentDisplayName ?: extractNameFromHref(currentHref)
+                            
+                            val href = currentHref
+                            if (href == null) {
+                                // запись без href — пропускаем
+                            } else if (normalizeHref(href) == selfPath) {
+                                // 🆕 v24.1.11-fix: это сама папка, а не её содержимое
+                                skippedSelf++
+                            } else {
+                                val name = currentDisplayName ?: extractNameFromHref(href)
                                 if (name.isNotEmpty()) {
                                     val fullPath = if (parentPath.endsWith("/")) {
                                         "$parentPath$name"
@@ -323,6 +357,10 @@ class FileManagerRepository(
                 }
                 eventType = parser.next()
             }
+            
+            if (skippedSelf > 0) {
+                Logger.log(TAG, "parsePropfindResponse: отброшено записей «сама папка»: $skippedSelf")
+            }
         } catch (e: Exception) {
             Logger.log(TAG, "parsePropfindResponse error: ${e.message}", e)
         }
@@ -330,9 +368,39 @@ class FileManagerRepository(
         return items
     }
     
+    /**
+     * 🆕 v24.1.11-fix: нормализация href для сравнения с путём.
+     *
+     * 1. Отрезаем схему и хост, если сервер вернул абсолютный URL
+     *    ("http://10.251.135.94:8080/FileManager/..." → "/FileManager/...").
+     * 2. Раскодируем проценты: "%D0%9C%D1%83..." → "Му...".
+     *    Uri.decode не превращает '+' в пробел (в отличие от URLDecoder),
+     *    поэтому имена с плюсом не пострадают.
+     * 3. Убираем хвостовой слэш.
+     */
+    private fun normalizeHref(href: String): String {
+        var path = href.trim()
+        
+        val schemeIdx = path.indexOf("://")
+        if (schemeIdx >= 0) {
+            val afterScheme = path.substring(schemeIdx + 3)
+            val firstSlash = afterScheme.indexOf('/')
+            path = if (firstSlash >= 0) afterScheme.substring(firstSlash) else "/"
+        }
+        
+        val decoded = try {
+            Uri.decode(path)
+        } catch (e: Exception) {
+            Logger.log(TAG, "normalizeHref decode error: ${e.message}")
+            path
+        }
+        
+        return decoded.trimEnd('/')
+    }
+    
     /** Извлекает имя файла из href (последний сегмент пути). */
     private fun extractNameFromHref(href: String): String {
-        val cleanHref = href.trimEnd('/')
+        val cleanHref = normalizeHref(href)
         return cleanHref.substringAfterLast('/')
     }
     
