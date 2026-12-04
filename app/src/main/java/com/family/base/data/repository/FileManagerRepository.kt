@@ -18,6 +18,8 @@ import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
+import java.io.File
+import java.io.FileOutputStream
 import java.io.StringReader
 import java.net.URLEncoder
 import java.util.concurrent.TimeUnit
@@ -42,6 +44,14 @@ import java.util.concurrent.TimeUnit
  * пользователю приложения (AppUser.privateItemNames): папка "PAPA" видна
  * только Алексею, остальным в списке не показывается. Фильтр живёт здесь,
  * а не в UI, чтобы не зависеть от того, какой экран запросил листинг.
+ * 
+ * 🆕 v24.1.11 (04.12.2026): ПОТОКОВОЕ ВИДЕО.
+ * Раньше видео качалось целиком в ByteArray → файлы >50 МБ валили приложение
+ * (OutOfMemoryError, процесс убивался без записи в лог).
+ * Добавлено:
+ *  - buildFileUrl() и getAuthorizationHeader() — ExoPlayer играет прямо по URL;
+ *  - downloadFileToFile() — скачивание потоком в файл с прогрессом (без памяти).
+ * downloadFile(): ByteArray остаётся для мелких файлов (pdf, docx, картинки).
  */
 class FileManagerRepository(
     private val db: AppDatabase
@@ -56,13 +66,35 @@ class FileManagerRepository(
         private const val CONNECT_TIMEOUT_SEC = 15L
         private const val READ_TIMEOUT_SEC = 30L
         private const val WRITE_TIMEOUT_SEC = 30L
+        
+        /** Размер буфера при потоковом скачивании (64 КБ). */
+        private const val DOWNLOAD_BUFFER_SIZE = 64 * 1024
+        
+        /** Как часто сообщать о прогрессе (512 КБ) — чтобы не дёргать UI на каждом блоке. */
+        private const val PROGRESS_STEP_BYTES = 512L * 1024L
     }
     
+    /**
+     * Основной клиент: короткие операции (PROPFIND, DELETE, MOVE, мелкий GET).
+     */
     private val client: OkHttpClient by lazy {
         OkHttpClient.Builder()
             .connectTimeout(CONNECT_TIMEOUT_SEC, TimeUnit.SECONDS)
             .readTimeout(READ_TIMEOUT_SEC, TimeUnit.SECONDS)
             .writeTimeout(WRITE_TIMEOUT_SEC, TimeUnit.SECONDS)
+            .build()
+    }
+    
+    /**
+     * 🆕 v24.1.11: клиент для больших загрузок.
+     * readTimeout = 0 — файл на 1.6 ГБ идёт минутами, таймаут на чтение
+     * здесь недопустим (именно он обрывал бы соединение посреди файла).
+     */
+    private val downloadClient: OkHttpClient by lazy {
+        OkHttpClient.Builder()
+            .connectTimeout(CONNECT_TIMEOUT_SEC, TimeUnit.SECONDS)
+            .readTimeout(0, TimeUnit.MILLISECONDS)
+            .writeTimeout(0, TimeUnit.MILLISECONDS)
             .build()
     }
     
@@ -331,11 +363,39 @@ class FileManagerRepository(
     }
     
     // ============================================================
+    // 🆕 v24.1.11: ИСТОЧНИК ДЛЯ СТРИМИНГА (ExoPlayer)
+    // ============================================================
+    
+    /**
+     * 🆕 v24.1.11 (04.12.2026): полный URL файла на WebDAV.
+     * ExoPlayer играет прямо по нему — файл не скачивается на телефон.
+     *
+     * @param path путь элемента, например "/FileManager/Клипы/клип.mp4".
+     * @return закодированный URL или null, если креды не заданы.
+     */
+    fun buildFileUrl(path: String): String? {
+        if (getBasicAuthHeader() == null) {
+            Logger.log(TAG, "buildFileUrl: credentials not set")
+            return null
+        }
+        val encodedPath = encodeWebDavPath(path)
+        return "${Config.LOCAL_WEBDAV_URL.trimEnd('/')}$encodedPath"
+    }
+    
+    /**
+     * 🆕 v24.1.11 (04.12.2026): заголовок Basic Auth для плеера.
+     * ExoPlayer передаёт его в DefaultHttpDataSource, иначе WebDAV ответит 401.
+     */
+    fun getAuthorizationHeader(): String? = getBasicAuthHeader()
+    
+    // ============================================================
     // СКАЧИВАНИЕ ФАЙЛА (WebDAV GET)
     // ============================================================
     
     /**
      * Скачивает файл через WebDAV GET.
+     * ⚠️ Держит весь файл в памяти — только для мелких файлов (pdf, docx, фото).
+     * Для больших файлов используй [downloadFileToFile].
      * 
      * @param path абсолютный путь на WebDAV, например "/FileManager/document.pdf".
      * @return байты файла или null при ошибке.
@@ -375,6 +435,116 @@ class FileManagerRepository(
         } catch (e: Exception) {
             Logger.log(TAG, "downloadFile error for $path: ${e.message}", e)
             null
+        }
+    }
+    
+    /**
+     * 🆕 v24.1.11 (04.12.2026): скачивание ПОТОКОМ в файл, без ByteArray.
+     * Файл на 1.6 ГБ проходит через буфер 64 КБ — память не растёт.
+     *
+     * @param path путь на WebDAV, например "/FileManager/Клипы/клип.mp4".
+     * @param targetFile файл назначения (родительские папки создаются автоматически).
+     * @param onProgress колбэк прогресса: (скачано байт, всего байт).
+     *        total == -1, если сервер не прислал Content-Length.
+     *        Вызывается в фоновом потоке (Dispatchers.IO) — UI обновляй через runOnUiThread.
+     * @return true при успехе. При ошибке недокачанный файл удаляется.
+     */
+    suspend fun downloadFileToFile(
+        path: String,
+        targetFile: File,
+        onProgress: (downloadedBytes: Long, totalBytes: Long) -> Unit = { _, _ -> }
+    ): Boolean = withContext(Dispatchers.IO) {
+        var response: okhttp3.Response? = null
+        try {
+            val auth = getBasicAuthHeader()
+                ?: run {
+                    Logger.log(TAG, "downloadFileToFile: no credentials")
+                    return@withContext false
+                }
+            
+            val encodedPath = encodeWebDavPath(path)
+            val url = "${Config.LOCAL_WEBDAV_URL.trimEnd('/')}$encodedPath"
+            
+            Logger.log(TAG, "downloadFileToFile: url=$url → ${targetFile.absolutePath}")
+            
+            targetFile.parentFile?.let { parent ->
+                if (!parent.exists() && !parent.mkdirs()) {
+                    Logger.log(TAG, "downloadFileToFile: cannot create dir ${parent.absolutePath}")
+                    return@withContext false
+                }
+            }
+            
+            val request = Request.Builder()
+                .url(url)
+                .header("Authorization", auth)
+                .get()
+                .build()
+            
+            val resp = downloadClient.newCall(request).execute()
+            response = resp
+            
+            if (!resp.isSuccessful) {
+                Logger.log(TAG, "downloadFileToFile: HTTP ${resp.code} for path=$path")
+                return@withContext false
+            }
+            
+            val body = resp.body
+            if (body == null) {
+                Logger.log(TAG, "downloadFileToFile: empty body for path=$path")
+                return@withContext false
+            }
+            
+            val totalBytes = body.contentLength() // -1, если сервер не прислал размер
+            var downloadedBytes = 0L
+            var lastReported = 0L
+            
+            body.byteStream().use { input ->
+                FileOutputStream(targetFile).use { output ->
+                    val buffer = ByteArray(DOWNLOAD_BUFFER_SIZE)
+                    while (true) {
+                        val read = input.read(buffer)
+                        if (read <= 0) break
+                        output.write(buffer, 0, read)
+                        downloadedBytes += read
+                        
+                        if (downloadedBytes - lastReported >= PROGRESS_STEP_BYTES) {
+                            lastReported = downloadedBytes
+                            onProgress(downloadedBytes, totalBytes)
+                        }
+                    }
+                    output.flush()
+                }
+            }
+            
+            // Финальный прогресс — чтобы индикатор дошёл до 100%.
+            onProgress(downloadedBytes, totalBytes)
+            
+            // Проверка недокачки: сервер сказал одно, пришло меньше.
+            if (totalBytes > 0 && downloadedBytes < totalBytes) {
+                Logger.log(
+                    TAG,
+                    "downloadFileToFile: INCOMPLETE $downloadedBytes/$totalBytes — deleting"
+                )
+                targetFile.delete()
+                return@withContext false
+            }
+            
+            Logger.log(TAG, "downloadFileToFile: OK $downloadedBytes bytes → ${targetFile.name}")
+            true
+        } catch (e: Exception) {
+            Logger.log(TAG, "downloadFileToFile error for $path: ${e.message}", e)
+            try {
+                if (targetFile.exists()) targetFile.delete()
+            } catch (_: Exception) {
+                // нечего делать
+            }
+            false
+        } finally {
+            try {
+                response?.close()
+            } catch (_: Exception) {
+                // нечего делать
+            }
         }
     }
     
