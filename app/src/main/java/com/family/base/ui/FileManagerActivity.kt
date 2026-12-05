@@ -46,10 +46,17 @@ import java.util.Locale
  * 🆕 v24.1.11 (04.12.2026): ФИКС БОЛЬШИХ ФАЙЛОВ.
  * Раньше openFile() качал файл целиком в ByteArray → 1.6 ГБ роняли приложение
  * (OutOfMemoryError, процесс убивался молча). Теперь:
- *  - видео (mp4/mkv/webm/mov/3gp/m4v) вообще НЕ скачивается — ExoPlayer
- *    играет по URL с заголовком Basic Auth (VideoPlayerActivity);
+ *  - видео играет ExoPlayer по URL с заголовком Basic Auth (VideoPlayerActivity);
  *  - прочие файлы качаются ПОТОКОМ в cacheDir (без памяти);
  *  - «💾 Скачать» качает потоком в Downloads/BAZA с диалогом прогресса.
+ * 
+ * 🆕 v24.1.12-test (04.12.2026): AVI ДОБАВЛЕН В СТРИМИНГ — ПРОВЕРКА.
+ * В Media3 есть собственный AVI-extractor, но поддержка в нём ограничена
+ * (многое зависит от кодека внутри файла: DivX/Xvid + MP3/AC3).
+ * Проверяем на реальных мультфильмах:
+ *  - если играет → AVI остаётся в списке, тема закрыта;
+ *  - если падает с UnrecognizedInputFormatException (код 2001) —
+ *    откатываем avi обратно в «скачать» и переходим к конвертации в MP4.
  */
 class FileManagerActivity : AppCompatActivity() {
     
@@ -59,12 +66,11 @@ class FileManagerActivity : AppCompatActivity() {
         private const val ZEROTIER_PACKAGE = "com.zerotier.one"
         
         /**
-         * 🆕 v24.1.11: контейнеры, которые ExoPlayer играет напрямую из сети.
-         * AVI сюда НЕ входит — ExoPlayer его не поддерживает,
-         * такие файлы скачиваем и отдаём системному плееру.
+         * 🆕 v24.1.12-test: контейнеры, которые ExoPlayer играет напрямую из сети.
+         * avi добавлен для проверки поддержки AVI-extractor'ом Media3.
          */
         private val STREAMABLE_VIDEO_EXTENSIONS = setOf(
-            "mp4", "m4v", "mkv", "webm", "mov", "3gp", "ts", "m3u8"
+            "mp4", "m4v", "mkv", "webm", "mov", "3gp", "ts", "m3u8", "avi"
         )
     }
     
