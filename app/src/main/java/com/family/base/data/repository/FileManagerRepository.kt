@@ -7,6 +7,7 @@ import org.xmlpull.v1.XmlPullParser
 import com.family.base.AppUser
 import com.family.base.BaseApplication
 import com.family.base.Config
+import com.family.base.data.TokenStorage
 import com.family.base.data.local.AppDatabase
 import com.family.base.data.local.OutboxLogger
 import com.family.base.data.local.entity.FolderEntity
@@ -32,40 +33,31 @@ import java.util.concurrent.TimeUnit
  * Отвечает за:
  * - Создание системной папки «📁 Файловый менеджер» в локальной БД (Room).
  * - Листинг папки через WebDAV PROPFIND (всё сразу, без пагинации).
- * - Скачивание файла через WebDAV GET.
+ * - Скачивание файла через WebDAV GET (потоком, без памяти).
  * - Удаление файла/папки через WebDAV DELETE.
  * - Переименование через WebDAV MOVE.
+ * - Создание папки через WebDAV MKCOL.
  * 
  * Корневой путь на WebDAV: "/FileManager"
  * (Rclone маппит E:\BAZA-Sync как корень, поэтому путь без префикса BAZA-Sync).
  * 
- * Аутентификация: Basic Auth (Config.LOCAL_WEBDAV_USER / LOCAL_WEBDAV_PASSWORD).
- * 
- * 🆕 v23.4.9 (03.12.2026): личные папки. Листинг фильтруется по текущему
- * пользователю приложения (AppUser.privateItemNames): папка "PAPA" видна
- * только Алексею, остальным в списке не показывается. Фильтр живёт здесь,
- * а не в UI, чтобы не зависеть от того, какой экран запросил листинг.
- * 
- * 🆕 v24.1.11 (04.12.2026): ПОТОКОВОЕ ВИДЕО.
- * Раньше видео качалось целиком в ByteArray → файлы >50 МБ валили приложение
- * (OutOfMemoryError, процесс убивался без записи в лог).
- * Добавлено:
- *  - buildFileUrl() и getAuthorizationHeader() — ExoPlayer играет прямо по URL;
- *  - downloadFileToFile() — скачивание потоком в файл с прогрессом (без памяти).
- * downloadFile(): ByteArray остаётся для мелких файлов (pdf, docx, картинки).
- * 
- * 🆕 v24.1.11-fix (04.12.2026): ФАНТОМНАЯ ПАПКА ВНУТРИ ПАПКИ.
- * PROPFIND с Depth: 1 возвращает и саму папку. Мы её отбрасывали, сравнивая
- * href с parentPath, но href приходит URL-кодированным
- * (".../%D0%9C%D1%83%D0%BB%D1%8C%D1%82..." → "Мульт"), а parentPath — обычным
- * текстом. Для кириллицы и пробелов строки не совпадали → внутри каждой
- * папки появлялся её «двойник», а переход в него давал HTTP 404.
- * Теперь href нормализуется (убирается схема/хост + Uri.decode) перед
- * сравнением. Дополнительно: 404 трактуется как «папка пуста», а не как
- * ошибка загрузки.
+ * 🆕 v24.1.12 (04.12.2026) — закрытие техдолгов:
+ * 1. ПАРОЛЬ ИЗ ЗАЩИЩЁННОГО ХРАНИЛИЩА. Раньше брался только
+ *    Config.LOCAL_WEBDAV_PASSWORD (открытый текст в репозитории).
+ *    Теперь приоритет: TokenStorage.getWebDavPassword(), а Config —
+ *    только fallback для первого запуска. Сменил пароль в приложении —
+ *    пересборка не нужна.
+ * 2. УДАЛЁН downloadFile(): ByteArray — метод тянул файл целиком в память
+ *    и был главной причиной OOM. Остался только downloadFileToFile().
+ * 3. ДОБАВЛЕН createFolder() — WebDAV MKCOL, создание папки с телефона.
  */
 class FileManagerRepository(
-    private val db: AppDatabase
+    private val db: AppDatabase,
+    /**
+     * 🆕 v24.1.12: хранилище секретов. Необязательное — если не передано,
+     * пароль берётся из Config (обратная совместимость со старыми вызовами).
+     */
+    private val tokenStorage: TokenStorage? = null
 ) {
     private val TAG = "FileManagerRepository"
     
@@ -86,7 +78,7 @@ class FileManagerRepository(
     }
     
     /**
-     * Основной клиент: короткие операции (PROPFIND, DELETE, MOVE, мелкий GET).
+     * Основной клиент: короткие операции (PROPFIND, DELETE, MOVE, MKCOL, мелкий GET).
      */
     private val client: OkHttpClient by lazy {
         OkHttpClient.Builder()
@@ -108,6 +100,61 @@ class FileManagerRepository(
             .writeTimeout(0, TimeUnit.MILLISECONDS)
             .build()
     }
+    
+    // ============================================================
+    // АВТОРИЗАЦИЯ
+    // ============================================================
+    
+    /**
+     * 🆕 v24.1.12: пароль WebDAV.
+     * Приоритет: значение из EncryptedSharedPreferences → Config (fallback).
+     * В лог пишем только источник, сам пароль — никогда.
+     */
+    private fun resolveWebDavPassword(): String {
+        val stored = try {
+            tokenStorage?.getWebDavPassword()
+        } catch (e: Exception) {
+            Logger.log(TAG, "resolveWebDavPassword: storage error: ${e.message}")
+            null
+        }
+        
+        if (!stored.isNullOrBlank()) {
+            Logger.log(TAG, "resolveWebDavPassword: пароль из защищённого хранилища")
+            return stored
+        }
+        
+        Logger.log(TAG, "resolveWebDavPassword: пароль из Config (fallback)")
+        return Config.LOCAL_WEBDAV_PASSWORD
+    }
+    
+    /**
+     * Basic-аутентификация для локального WebDAV.
+     * Возвращает "Basic base64(login:password)" или null, если креды пустые.
+     */
+    private fun getBasicAuthHeader(): String? {
+        val login = Config.LOCAL_WEBDAV_USER
+        val password = resolveWebDavPassword()
+        
+        if (login.isEmpty() || password.isEmpty()) {
+            Logger.log(TAG, "getBasicAuthHeader: credentials not set")
+            return null
+        }
+        
+        return try {
+            val credentials = "$login:$password"
+            val encoded = Base64.encodeToString(credentials.toByteArray(), Base64.NO_WRAP)
+            "Basic $encoded"
+        } catch (e: Exception) {
+            Logger.log(TAG, "getBasicAuthHeader error: ${e.message}")
+            null
+        }
+    }
+    
+    /**
+     * 🆕 v24.1.11 (04.12.2026): заголовок Basic Auth для плеера.
+     * ExoPlayer передаёт его в DefaultHttpDataSource, иначе WebDAV ответит 401.
+     */
+    fun getAuthorizationHeader(): String? = getBasicAuthHeader()
     
     // ============================================================
     // ЛОКАЛЬНАЯ СИСТЕМНАЯ ПАПКА «📁 ФАЙЛОВЫЙ МЕНЕДЖЕР»
@@ -431,6 +478,51 @@ class FileManagerRepository(
     }
     
     // ============================================================
+    // 🆕 v24.1.12: СОЗДАНИЕ ПАПКИ (WebDAV MKCOL)
+    // ============================================================
+    
+    /**
+     * Создаёт папку на WebDAV методом MKCOL.
+     * Родительская папка должна существовать — MKCOL не создаёт цепочку.
+     *
+     * @param path полный путь новой папки, например "/FileManager/Заметки".
+     * @return true при успехе (201 Created) или если папка уже есть (405).
+     */
+    suspend fun createFolder(path: String): Boolean = withContext(Dispatchers.IO) {
+        try {
+            val auth = getBasicAuthHeader()
+                ?: run {
+                    Logger.log(TAG, "createFolder: no credentials")
+                    return@withContext false
+                }
+            
+            val encodedPath = encodeWebDavPath(path)
+            val url = "${Config.LOCAL_WEBDAV_URL.trimEnd('/')}$encodedPath/"
+            
+            Logger.log(TAG, "createFolder: url=$url")
+            
+            val request = Request.Builder()
+                .url(url)
+                .header("Authorization", auth)
+                .method("MKCOL", null)
+                .build()
+            
+            val response = client.newCall(request).execute()
+            val code = response.code
+            response.close()
+            
+            // 201 — создано, 405 — уже существует (для нас это успех).
+            val success = code == 201 || code == 405
+            
+            Logger.log(TAG, "createFolder: ${if (success) "OK" else "FAILED"} (HTTP $code) for $path")
+            success
+        } catch (e: Exception) {
+            Logger.log(TAG, "createFolder error for $path: ${e.message}", e)
+            false
+        }
+    }
+    
+    // ============================================================
     // 🆕 v24.1.11: ИСТОЧНИК ДЛЯ СТРИМИНГА (ExoPlayer)
     // ============================================================
     
@@ -450,65 +542,17 @@ class FileManagerRepository(
         return "${Config.LOCAL_WEBDAV_URL.trimEnd('/')}$encodedPath"
     }
     
-    /**
-     * 🆕 v24.1.11 (04.12.2026): заголовок Basic Auth для плеера.
-     * ExoPlayer передаёт его в DefaultHttpDataSource, иначе WebDAV ответит 401.
-     */
-    fun getAuthorizationHeader(): String? = getBasicAuthHeader()
-    
     // ============================================================
-    // СКАЧИВАНИЕ ФАЙЛА (WebDAV GET)
+    // СКАЧИВАНИЕ ФАЙЛА (WebDAV GET) — ТОЛЬКО ПОТОКОМ
     // ============================================================
-    
-    /**
-     * Скачивает файл через WebDAV GET.
-     * ⚠️ Держит весь файл в памяти — только для мелких файлов (pdf, docx, фото).
-     * Для больших файлов используй [downloadFileToFile].
-     * 
-     * @param path абсолютный путь на WebDAV, например "/FileManager/document.pdf".
-     * @return байты файла или null при ошибке.
-     */
-    suspend fun downloadFile(path: String): ByteArray? = withContext(Dispatchers.IO) {
-        try {
-            val auth = getBasicAuthHeader()
-                ?: run {
-                    Logger.log(TAG, "downloadFile: no credentials")
-                    return@withContext null
-                }
-            
-            val encodedPath = encodeWebDavPath(path)
-            val url = "${Config.LOCAL_WEBDAV_URL.trimEnd('/')}$encodedPath"
-            
-            Logger.log(TAG, "downloadFile: url=$url")
-            
-            val request = Request.Builder()
-                .url(url)
-                .header("Authorization", auth)
-                .get()
-                .build()
-            
-            val response = client.newCall(request).execute()
-            
-            if (!response.isSuccessful) {
-                Logger.log(TAG, "downloadFile: HTTP ${response.code} for path=$path")
-                response.close()
-                return@withContext null
-            }
-            
-            val bytes = response.body?.bytes()
-            response.close()
-            
-            Logger.log(TAG, "downloadFile: OK ${bytes?.size ?: 0} bytes for '${path.substringAfterLast('/')}'")
-            bytes
-        } catch (e: Exception) {
-            Logger.log(TAG, "downloadFile error for $path: ${e.message}", e)
-            null
-        }
-    }
     
     /**
      * 🆕 v24.1.11 (04.12.2026): скачивание ПОТОКОМ в файл, без ByteArray.
      * Файл на 1.6 ГБ проходит через буфер 64 КБ — память не растёт.
+     *
+     * ⚠️ v24.1.12: метод downloadFile(): ByteArray УДАЛЁН — он держал весь
+     * файл в памяти и был главной причиной OutOfMemoryError. Любая загрузка
+     * (и открытие, и «Скачать») идёт только через этот метод.
      *
      * @param path путь на WebDAV, например "/FileManager/Клипы/клип.mp4".
      * @param targetFile файл назначения (родительские папки создаются автоматически).
@@ -709,29 +753,6 @@ class FileManagerRepository(
     // ============================================================
     // ВСПОМОГАТЕЛЬНЫЕ МЕТОДЫ
     // ============================================================
-    
-    /**
-     * Basic-аутентификация для локального WebDAV.
-     * Возвращает "Basic base64(login:password)" или null, если пароль не задан.
-     */
-    private fun getBasicAuthHeader(): String? {
-        val login = Config.LOCAL_WEBDAV_USER
-        val password = Config.LOCAL_WEBDAV_PASSWORD
-        
-        if (login.isEmpty() || password.isEmpty()) {
-            Logger.log(TAG, "getBasicAuthHeader: credentials not set")
-            return null
-        }
-        
-        return try {
-            val credentials = "$login:$password"
-            val encoded = Base64.encodeToString(credentials.toByteArray(), Base64.NO_WRAP)
-            "Basic $encoded"
-        } catch (e: Exception) {
-            Logger.log(TAG, "getBasicAuthHeader error: ${e.message}")
-            null
-        }
-    }
     
     /**
      * Кодирует путь для WebDAV (URL-encoding сегментов).
