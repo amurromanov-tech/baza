@@ -11,19 +11,14 @@ import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.FileProvider
 import androidx.lifecycle.ViewModelProvider
-import androidx.lifecycle.lifecycleScope
 import androidx.recyclerview.widget.LinearLayoutManager
 import com.family.base.R
-import com.family.base.data.local.AppDatabase
 import com.family.base.data.model.FileManagerItem
 import com.family.base.data.repository.FileManagerRepository
 import com.family.base.databinding.ActivityFileManagerBinding
 import com.family.base.ui.adapter.FileManagerAdapter
 import com.family.base.ui.viewmodel.FileManagerViewModel
 import com.family.base.util.Logger
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.Locale
 
@@ -43,20 +38,12 @@ import java.util.Locale
  * - Долгий клик → меню действий
  * - Кнопка "Назад" в toolbar → родительская папка (или finish, если в корне)
  * 
- * 🆕 v24.1.11 (04.12.2026): ФИКС БОЛЬШИХ ФАЙЛОВ.
- * Раньше openFile() качал файл целиком в ByteArray → 1.6 ГБ роняли приложение
- * (OutOfMemoryError, процесс убивался молча). Теперь:
- *  - видео играет ExoPlayer по URL с заголовком Basic Auth (VideoPlayerActivity);
- *  - прочие файлы качаются ПОТОКОМ в cacheDir (без памяти);
- *  - «💾 Скачать» качает потоком в Downloads/BAZA с диалогом прогресса.
- * 
- * 🆕 v24.1.12-test (04.12.2026): AVI ДОБАВЛЕН В СТРИМИНГ — ПРОВЕРКА.
- * В Media3 есть собственный AVI-extractor, но поддержка в нём ограничена
- * (многое зависит от кодека внутри файла: DivX/Xvid + MP3/AC3).
- * Проверяем на реальных мультфильмах:
- *  - если играет → AVI остаётся в списке, тема закрыта;
- *  - если падает с UnrecognizedInputFormatException (код 2001) —
- *    откатываем avi обратно в «скачать» и переходим к конвертации в MP4.
+ * 🆕 v24.1.11: потоковое видео, скачивание без памяти (проверено на 1.6 ГБ).
+ * 🆕 v24.1.12 (04.12.2026) — закрытие техдолгов:
+ *  - кнопка «＋» в тулбаре — создание папки на ПК (WebDAV MKCOL);
+ *  - открытие не-видео файлов показывает ПРОГРЕСС (раньше качалось молча);
+ *  - при старте экрана чистится кэш (старше 3 дней / сверх 1 ГБ);
+ *  - Activity больше не создаёт свой репозиторий — всё через ViewModel.
  */
 class FileManagerActivity : AppCompatActivity() {
     
@@ -66,8 +53,9 @@ class FileManagerActivity : AppCompatActivity() {
         private const val ZEROTIER_PACKAGE = "com.zerotier.one"
         
         /**
-         * 🆕 v24.1.12-test: контейнеры, которые ExoPlayer играет напрямую из сети.
-         * avi добавлен для проверки поддержки AVI-extractor'ом Media3.
+         * 🆕 v24.1.12: контейнеры, которые ExoPlayer играет напрямую из сети.
+         * AVI включён — проверено 04.12.2026, AVI-extractor Media3 играет
+         * файлы «Новые приключения Леопольда» стримом.
          */
         private val STREAMABLE_VIDEO_EXTENSIONS = setOf(
             "mp4", "m4v", "mkv", "webm", "mov", "3gp", "ts", "m3u8", "avi"
@@ -109,6 +97,10 @@ class FileManagerActivity : AppCompatActivity() {
         
         viewModel.openFolder(currentPath)
         
+        // 🆕 v24.1.12: чистка кэша в фоне — старые файлы удаляются,
+        // лимит 1 ГБ. Не мешает загрузке списка.
+        viewModel.cleanupCache()
+        
         Logger.log(TAG, "=== FileManagerActivity onCreate FINISHED ===")
     }
     
@@ -133,6 +125,12 @@ class FileManagerActivity : AppCompatActivity() {
         binding.btnRefresh.setOnClickListener {
             Logger.log(TAG, "refresh clicked")
             viewModel.refresh()
+        }
+        
+        // 🆕 v24.1.12: создание папки на ПК
+        binding.btnAddFolder.setOnClickListener {
+            Logger.log(TAG, "btnAddFolder clicked")
+            showCreateFolderDialog()
         }
     }
     
@@ -293,7 +291,7 @@ class FileManagerActivity : AppCompatActivity() {
             return
         }
         
-        // Остальные файлы — потоком в cacheDir, затем FileProvider.
+        // Остальные файлы — потоком в cacheDir, с прогрессом, затем FileProvider.
         openLocalFile(item)
     }
     
@@ -323,65 +321,76 @@ class FileManagerActivity : AppCompatActivity() {
     }
     
     /**
-     * 🆕 v24.1.11 (04.12.2026): скачать файл ПОТОКОМ в cacheDir и открыть
-     * системным приложением через FileProvider. Память не используется.
+     * 🆕 v24.1.12 (04.12.2026): открыть не-видео файл.
+     * Скачивание идёт через ViewModel и показывает прогресс — раньше
+     * файл на 100 МБ качался молча и выглядел как «зависло».
      */
     private fun openLocalFile(item: FileManagerItem) {
-        lifecycleScope.launch {
-            val tempFile = withContext(Dispatchers.IO) {
-                try {
-                    val dir = File(cacheDir, "file_manager")
-                    if (!dir.exists()) dir.mkdirs()
-                    val target = File(dir, item.name)
-                    
-                    Logger.log(TAG, "openLocalFile: downloading '${item.name}' → ${target.absolutePath}")
-                    
-                    val ok = FileManagerRepository(AppDatabase.getInstance(applicationContext))
-                        .downloadFileToFile(item.path, target)
-                    
-                    if (ok) target else null
-                } catch (e: Exception) {
-                    Logger.log(TAG, "openLocalFile error: ${e.message}", e)
-                    null
+        val dialog = AlertDialog.Builder(this)
+            .setTitle("Открытие файла")
+            .setMessage("0 %")
+            .setCancelable(false)
+            .setNegativeButton("Скрыть", null)
+            .create()
+        dialog.show()
+        
+        viewModel.prepareFileForOpen(
+            item = item,
+            onProgress = { downloaded, total ->
+                // Колбэк из фонового потока — обновляем UI через runOnUiThread.
+                runOnUiThread {
+                    if (dialog.isShowing) {
+                        dialog.setMessage(formatProgress(downloaded, total))
+                    }
                 }
+            },
+            onResult = { file ->
+                if (dialog.isShowing) dialog.dismiss()
+                
+                if (file == null) {
+                    Toast.makeText(
+                        this,
+                        "Не удалось скачать файл",
+                        Toast.LENGTH_SHORT
+                    ).show()
+                    return@prepareFileForOpen
+                }
+                
+                openWithSystemApp(file, item)
             }
+        )
+    }
+    
+    /**
+     * 🆕 v24.1.12: отдать готовый файл системному приложению через FileProvider.
+     */
+    private fun openWithSystemApp(file: File, item: FileManagerItem) {
+        try {
+            val uri = FileProvider.getUriForFile(
+                this,
+                "${packageName}.fileprovider",
+                file
+            )
             
-            if (tempFile == null) {
-                Toast.makeText(
-                    this@FileManagerActivity,
-                    "Не удалось скачать файл",
-                    Toast.LENGTH_SHORT
-                ).show()
-                return@launch
+            val mime = getMimeType(item.name)
+            val intent = Intent(Intent.ACTION_VIEW).apply {
+                setDataAndType(uri, mime)
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
             }
             
             try {
-                val uri = FileProvider.getUriForFile(
-                    this@FileManagerActivity,
-                    "${packageName}.fileprovider",
-                    tempFile
-                )
-                
-                val mime = getMimeType(item.name)
-                val intent = Intent(Intent.ACTION_VIEW).apply {
-                    setDataAndType(uri, mime)
-                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                }
-                
-                try {
-                    startActivity(intent)
-                    Logger.log(TAG, "openLocalFile: launched for '${item.name}' (mime=$mime)")
-                } catch (e: ActivityNotFoundException) {
-                    Toast.makeText(
-                        this@FileManagerActivity,
-                        "Нет приложения для открытия файла",
-                        Toast.LENGTH_LONG
-                    ).show()
-                }
-            } catch (e: Exception) {
-                Logger.log(TAG, "openLocalFile error: ${e.message}", e)
-                Toast.makeText(this@FileManagerActivity, "Ошибка открытия файла", Toast.LENGTH_SHORT).show()
+                startActivity(intent)
+                Logger.log(TAG, "openWithSystemApp: launched for '${item.name}' (mime=$mime)")
+            } catch (e: ActivityNotFoundException) {
+                Toast.makeText(
+                    this,
+                    "Нет приложения для открытия файла",
+                    Toast.LENGTH_LONG
+                ).show()
             }
+        } catch (e: Exception) {
+            Logger.log(TAG, "openWithSystemApp error: ${e.message}", e)
+            Toast.makeText(this, "Ошибка открытия файла", Toast.LENGTH_SHORT).show()
         }
     }
     
@@ -411,6 +420,53 @@ class FileManagerActivity : AppCompatActivity() {
             "rar" -> "application/x-rar-compressed"
             else -> "*/*"
         }
+    }
+    
+    // ============================================================
+    // 🆕 v24.1.12: СОЗДАНИЕ ПАПКИ
+    // ============================================================
+    
+    private fun showCreateFolderDialog() {
+        if (viewModel.isVpnConnected.value != true) {
+            Toast.makeText(this, "Нет подключения к ПК", Toast.LENGTH_SHORT).show()
+            return
+        }
+        
+        val editText = EditText(this).apply {
+            hint = "Имя папки"
+            requestFocus()
+        }
+        
+        AlertDialog.Builder(this)
+            .setTitle("Новая папка")
+            .setView(editText)
+            .setPositiveButton("Создать") { _, _ ->
+                val name = editText.text.toString().trim()
+                if (name.isEmpty()) {
+                    Toast.makeText(this, "Имя не может быть пустым", Toast.LENGTH_SHORT).show()
+                    return@setPositiveButton
+                }
+                
+                viewModel.createFolder(name) { success, error ->
+                    runOnUiThread {
+                        if (success) {
+                            Toast.makeText(
+                                this,
+                                "Папка «$name» создана",
+                                Toast.LENGTH_SHORT
+                            ).show()
+                        } else {
+                            Toast.makeText(
+                                this,
+                                error ?: "Не удалось создать папку",
+                                Toast.LENGTH_SHORT
+                            ).show()
+                        }
+                    }
+                }
+            }
+            .setNegativeButton("Отмена", null)
+            .show()
     }
     
     // ============================================================
@@ -448,7 +504,8 @@ class FileManagerActivity : AppCompatActivity() {
     
     /**
      * 🆕 v24.1.11 (04.12.2026): скачивание ПОТОКОМ с прогрессом.
-     * Раньше 1.6 ГБ уходили в ByteArray и роняли приложение.
+     * 🆕 v24.1.12: загрузка идёт в applicationScope — ушёл с экрана,
+     * загрузка продолжится (файл появится в Downloads/BAZA).
      */
     private fun downloadFile(item: FileManagerItem) {
         Logger.log(TAG, "downloadFile: ${item.name}")
@@ -464,7 +521,6 @@ class FileManagerActivity : AppCompatActivity() {
         viewModel.downloadFileStreaming(
             item = item,
             onProgress = { downloaded, total ->
-                // Колбэк приходит из фонового потока — обновляем UI через runOnUiThread.
                 runOnUiThread {
                     if (dialog.isShowing) {
                         dialog.setMessage(formatProgress(downloaded, total))
@@ -493,7 +549,7 @@ class FileManagerActivity : AppCompatActivity() {
     }
     
     /**
-     * 🆕 v24.1.11: текст прогресса — «45 % (312 из 1600 МБ)».
+     * Текст прогресса — «45 % (312 из 1600 МБ)».
      */
     private fun formatProgress(downloadedBytes: Long, totalBytes: Long): String {
         val downloadedMb = downloadedBytes / (1024.0 * 1024.0)
