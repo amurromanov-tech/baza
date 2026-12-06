@@ -24,26 +24,22 @@ import java.util.Locale
 
 /**
  * 🆕 v23.4.9: экран файлового менеджера «📁 Файловый менеджер».
- * 
- * Отличия от GalleryActivity:
- * - Простой список (LinearLayoutManager), а не сетка
- * - Проверка VPN-подключения (ZeroTier) при старте
- * - Меню действий для файлов/папок (скачать/переименовать/удалить)
- * - Открытие файлов через FileProvider (временный файл в cacheDir)
- * 
+ *
  * Навигация:
  * - Клик по папке → новая FileManagerActivity с путём подпапки
- * - Клик по видео → VideoPlayerActivity, играет ПО URL (без скачивания)
- * - Клик по прочим файлам → скачивание потоком в cacheDir + FileProvider
+ * - Клик по видео → VideoPlayerActivity с ПЛЕЙЛИСТОМ папки (стриминг)
+ * - Клик по фото → FullscreenImageActivity со СПИСКОМ фото папки
+ * - Клик по прочему файлу → скачивание потоком в cacheDir + FileProvider
  * - Долгий клик → меню действий
- * - Кнопка "Назад" в toolbar → родительская папка (или finish, если в корне)
- * 
+ *
  * 🆕 v24.1.11: потоковое видео, скачивание без памяти (проверено на 1.6 ГБ).
- * 🆕 v24.1.12 (04.12.2026) — закрытие техдолгов:
- *  - кнопка «＋» в тулбаре — создание папки на ПК (WebDAV MKCOL);
- *  - открытие не-видео файлов показывает ПРОГРЕСС (раньше качалось молча);
- *  - при старте экрана чистится кэш (старше 3 дней / сверх 1 ГБ);
- *  - Activity больше не создаёт свой репозиторий — всё через ViewModel.
+ * 🆕 v24.1.12 (04.12.2026):
+ *  - кнопка «＋» — создание папки на ПК (WebDAV MKCOL);
+ *  - прогресс при открытии не-видео файлов;
+ *  - чистка кэша при старте (старше 3 дней / сверх 1 ГБ);
+ *  - ЛИСТАНИЕ: видео и фото открываются с плейлистом текущей папки —
+ *    свайп влево/вправо переключает на следующее/предыдущее.
+ *    Листаем только файлы того же типа (видео среди видео, фото среди фото).
  */
 class FileManagerActivity : AppCompatActivity() {
     
@@ -53,12 +49,16 @@ class FileManagerActivity : AppCompatActivity() {
         private const val ZEROTIER_PACKAGE = "com.zerotier.one"
         
         /**
-         * 🆕 v24.1.12: контейнеры, которые ExoPlayer играет напрямую из сети.
-         * AVI включён — проверено 04.12.2026, AVI-extractor Media3 играет
-         * файлы «Новые приключения Леопольда» стримом.
+         * Контейнеры, которые ExoPlayer играет напрямую из сети.
+         * AVI включён — проверено 04.12.2026, AVI-extractor Media3 работает.
          */
         private val STREAMABLE_VIDEO_EXTENSIONS = setOf(
             "mp4", "m4v", "mkv", "webm", "mov", "3gp", "ts", "m3u8", "avi"
+        )
+        
+        /** 🆕 v24.1.12: расширения картинок для полноэкранного просмотра. */
+        private val IMAGE_EXTENSIONS = setOf(
+            "jpg", "jpeg", "png", "gif", "webp", "bmp", "heic", "heif"
         )
     }
     
@@ -109,7 +109,6 @@ class FileManagerActivity : AppCompatActivity() {
         supportActionBar?.setDisplayHomeAsUpEnabled(true)
         supportActionBar?.setDisplayShowHomeEnabled(true)
         
-        // Заголовок: если в корне — "📁 Файловый менеджер", иначе — имя папки
         val title = if (currentPath == FileManagerRepository.ROOT_PATH) {
             getString(R.string.file_manager_title)
         } else {
@@ -285,45 +284,120 @@ class FileManagerActivity : AppCompatActivity() {
         
         val ext = item.name.substringAfterLast('.', "").lowercase()
         
-        // 🆕 v24.1.11: видео — сразу в плеер по URL, без скачивания.
+        // 🆕 v24.1.12: видео — плеер с плейлистом папки.
         if (ext in STREAMABLE_VIDEO_EXTENSIONS) {
             openVideoStream(item)
             return
         }
         
-        // Остальные файлы — потоком в cacheDir, с прогрессом, затем FileProvider.
+        // 🆕 v24.1.12: фото — полноэкранный просмотр со свайпом.
+        if (ext in IMAGE_EXTENSIONS) {
+            openImageList(item)
+            return
+        }
+        
+        // Остальное — потоком в cacheDir, затем FileProvider.
         openLocalFile(item)
     }
     
     /**
-     * 🆕 v24.1.11 (04.12.2026): открыть видео в ExoPlayer по URL WebDAV.
-     * Файл НЕ скачивается: 1.6 ГБ играет стримом, seek работает.
+     * 🆕 v24.1.12 (04.12.2026): открыть видео с плейлистом текущей папки.
+     * Свайп влево/вправо в плеере — следующее/предыдущее видео,
+     * по окончании включается следующее автоматически.
      */
     private fun openVideoStream(item: FileManagerItem) {
-        val url = viewModel.getStreamUrl(item)
-        if (url.isNullOrEmpty()) {
-            Logger.log(TAG, "openVideoStream: url is null, fallback to download")
+        val allItems = viewModel.items.value ?: emptyList()
+        val videos = allItems.filter { candidate ->
+            !candidate.isFolder &&
+                candidate.name.substringAfterLast('.', "").lowercase() in STREAMABLE_VIDEO_EXTENSIONS
+        }
+        
+        val urls = ArrayList<String>()
+        val titles = ArrayList<String>()
+        var startIndex = 0
+        
+        for (video in videos) {
+            val url = viewModel.getStreamUrl(video) ?: continue
+            if (video.path == item.path) {
+                startIndex = urls.size
+            }
+            urls.add(url)
+            titles.add(video.name)
+        }
+        
+        if (urls.isEmpty()) {
+            Logger.log(TAG, "openVideoStream: no urls, fallback to download")
             openLocalFile(item)
             return
         }
         
-        Logger.log(TAG, "openVideoStream: '${item.name}' → VideoPlayerActivity")
+        Logger.log(
+            TAG,
+            "openVideoStream: '${item.name}' — плейлист ${urls.size}, старт=$startIndex"
+        )
         
         val intent = Intent(this, VideoPlayerActivity::class.java).apply {
-            putExtra(VideoPlayerActivity.EXTRA_URL, url)
+            putStringArrayListExtra(VideoPlayerActivity.EXTRA_PLAYLIST, urls)
+            putStringArrayListExtra(VideoPlayerActivity.EXTRA_TITLES, titles)
+            putExtra(VideoPlayerActivity.EXTRA_START_INDEX, startIndex)
+            // Совместимость с одиночным режимом
+            putExtra(VideoPlayerActivity.EXTRA_URL, urls[startIndex])
             putExtra(VideoPlayerActivity.EXTRA_TITLE, item.name)
             putExtra(VideoPlayerActivity.EXTRA_MIME, getMimeType(item.name))
             putExtra(VideoPlayerActivity.EXTRA_AUTH_HEADER, viewModel.getAuthHeader())
-            // galleryPath НЕ передаём: «Сохранить видео» в этом экране не нужно —
+            // galleryPath НЕ передаём: «Сохранить видео» тут не нужно —
             // скачивание доступно из долгого нажатия в файловом менеджере.
         }
         startActivity(intent)
     }
     
     /**
-     * 🆕 v24.1.12 (04.12.2026): открыть не-видео файл.
-     * Скачивание идёт через ViewModel и показывает прогресс — раньше
-     * файл на 100 МБ качался молча и выглядел как «зависло».
+     * 🆕 v24.1.12 (04.12.2026): открыть фото со списком всех фото папки.
+     * Свайп влево/вправо — следующее/предыдущее, зум двумя пальцами.
+     */
+    private fun openImageList(item: FileManagerItem) {
+        val allItems = viewModel.items.value ?: emptyList()
+        val images = allItems.filter { candidate ->
+            !candidate.isFolder &&
+                candidate.name.substringAfterLast('.', "").lowercase() in IMAGE_EXTENSIONS
+        }
+        
+        val urls = ArrayList<String>()
+        val titles = ArrayList<String>()
+        var startIndex = 0
+        
+        for (image in images) {
+            val url = viewModel.getStreamUrl(image) ?: continue
+            if (image.path == item.path) {
+                startIndex = urls.size
+            }
+            urls.add(url)
+            titles.add(image.name)
+        }
+        
+        if (urls.isEmpty()) {
+            Logger.log(TAG, "openImageList: no urls, fallback to download")
+            openLocalFile(item)
+            return
+        }
+        
+        Logger.log(
+            TAG,
+            "openImageList: '${item.name}' — список ${urls.size}, старт=$startIndex"
+        )
+        
+        val intent = Intent(this, FullscreenImageActivity::class.java).apply {
+            putStringArrayListExtra(FullscreenImageActivity.EXTRA_URLS, urls)
+            putStringArrayListExtra(FullscreenImageActivity.EXTRA_TITLES, titles)
+            putExtra(FullscreenImageActivity.EXTRA_START_INDEX, startIndex)
+            putExtra(FullscreenImageActivity.EXTRA_AUTH_HEADER, viewModel.getAuthHeader())
+            putExtra(FullscreenImageActivity.EXTRA_TITLE, item.name)
+        }
+        startActivity(intent)
+    }
+    
+    /**
+     * Открыть не-видео/не-фото файл: скачивание с прогрессом + системное приложение.
      */
     private fun openLocalFile(item: FileManagerItem) {
         val dialog = AlertDialog.Builder(this)
@@ -337,7 +411,6 @@ class FileManagerActivity : AppCompatActivity() {
         viewModel.prepareFileForOpen(
             item = item,
             onProgress = { downloaded, total ->
-                // Колбэк из фонового потока — обновляем UI через runOnUiThread.
                 runOnUiThread {
                     if (dialog.isShowing) {
                         dialog.setMessage(formatProgress(downloaded, total))
@@ -362,7 +435,7 @@ class FileManagerActivity : AppCompatActivity() {
     }
     
     /**
-     * 🆕 v24.1.12: отдать готовый файл системному приложению через FileProvider.
+     * Отдать готовый файл системному приложению через FileProvider.
      */
     private fun openWithSystemApp(file: File, item: FileManagerItem) {
         try {
@@ -402,6 +475,7 @@ class FileManagerActivity : AppCompatActivity() {
             "gif" -> "image/gif"
             "webp" -> "image/webp"
             "bmp" -> "image/bmp"
+            "heic", "heif" -> "image/heic"
             "mp4", "m4v" -> "video/mp4"
             "mkv" -> "video/x-matroska"
             "webm" -> "video/webm"
@@ -503,9 +577,7 @@ class FileManagerActivity : AppCompatActivity() {
     }
     
     /**
-     * 🆕 v24.1.11 (04.12.2026): скачивание ПОТОКОМ с прогрессом.
-     * 🆕 v24.1.12: загрузка идёт в applicationScope — ушёл с экрана,
-     * загрузка продолжится (файл появится в Downloads/BAZA).
+     * Скачивание ПОТОКОМ с прогрессом (загрузка идёт в applicationScope).
      */
     private fun downloadFile(item: FileManagerItem) {
         Logger.log(TAG, "downloadFile: ${item.name}")
