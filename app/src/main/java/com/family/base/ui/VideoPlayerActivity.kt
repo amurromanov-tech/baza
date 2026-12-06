@@ -188,13 +188,17 @@ class VideoPlayerActivity : AppCompatActivity() {
         gestureDetector = GestureDetector(this, object : GestureDetector.SimpleOnGestureListener() {
             override fun onDown(e: MotionEvent): Boolean = false
 
+            /**
+             * ⚠️ В GestureDetector второй аргумент e2 помечен @NonNull,
+             * поэтому в Kotlin он НЕ nullable: MotionEvent, а не MotionEvent?.
+             */
             override fun onFling(
                 e1: MotionEvent?,
-                e2: MotionEvent?,
+                e2: MotionEvent,
                 velocityX: Float,
                 velocityY: Float
             ): Boolean {
-                if (e1 == null || e2 == null) return false
+                if (e1 == null) return false
 
                 val deltaX = e2.x - e1.x
                 val deltaY = e2.y - e1.y
