@@ -9,6 +9,7 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.LiveData
 import androidx.lifecycle.MutableLiveData
 import androidx.lifecycle.viewModelScope
+import com.family.base.BaseApplication
 import com.family.base.data.TokenStorage
 import com.family.base.data.local.AppDatabase
 import com.family.base.data.model.FileManagerItem
@@ -24,40 +25,39 @@ import java.io.File
  * Один экземпляр на один экран FileManagerActivity.
  * При переходе в подпапку создаётся НОВАЯ Activity → новый ViewModel.
  * 
- * Отличия от GalleryViewModel:
- * - Нет пагинации (всё загружается сразу — файлы на ПК обычно небольшие)
- * - Добавлены методы: downloadFile, deleteFile, renameFile
- * - Проверка VPN-подключения (ZeroTier) перед каждой загрузкой
- * 
  * Состояние:
  * - items: список элементов (папки + файлы)
- * - isLoading: идёт загрузка
+ * - isLoading: идёт загрузка списка
  * - error: текст ошибки
  * - currentPath: текущий путь на WebDAV
  * - isVpnConnected: есть ли VPN-подключение
  * 
- * 🆕 v23.4.9 (03.12.2026): в листинг передаётся имя текущего пользователя
- * приложения (TokenStorage.getCurrentUser()), чтобы репозиторий отфильтровал
- * личные папки (PAPA видит только Алексей).
- * 
- * 🆕 v24.1.11 (04.12.2026): скачивание ПОТОКОМ с прогрессом.
- * Раньше downloadFile() тянул файл в ByteArray → на 1.6 ГБ Android убивал
- * процесс (OutOfMemoryError). Теперь файл пишется сразу на диск кусками
- * по 64 КБ, память не растёт, есть колбэк прогресса.
+ * 🆕 v24.1.11 (04.12.2026): потоковое видео + скачивание потоком.
+ * 🆕 v24.1.12 (04.12.2026) — закрытие техдолгов:
+ *  1. В репозиторий передаётся TokenStorage → пароль WebDAV берётся из
+ *     защищённого хранилища, Config остаётся fallback'ом.
+ *  2. «Скачать» выполняется в BaseApplication.applicationScope: ушёл
+ *     с экрана — загрузка НЕ обрывается (раньше умирала с Activity).
+ *  3. prepareFileForOpen() — открытие не-видео файла с прогрессом,
+ *     через ViewModel (в Activity больше нет своего репозитория).
+ *  4. cleanupCache() — кэш чистится: старше 3 дней или сверх 1 ГБ.
+ *  5. createFolder() — создание папки на ПК (WebDAV MKCOL).
  */
 class FileManagerViewModel(application: Application) : AndroidViewModel(application) {
     
     private val TAG = "FileManagerViewModel"
     private val db = AppDatabase.getInstance(application)
-    private val repository = FileManagerRepository(db)
     
     /**
-     * 🆕 v23.4.9 (03.12.2026): хранилище профиля приложения.
-     * Нужно только для определения «кто смотрит» — фильтр личных папок.
-     * ⚠️ Используем getCurrentUser() (имя профиля приложения: "Алексей"),
-     * НЕ getUserDisplayName() (это имя Яндекс OAuth, к AppUser не относится).
+     * 🆕 v23.4.9 (03.12.2026): хранилище профиля и секретов.
+     * - getCurrentUser() — «кто смотрит» (фильтр личных папок);
+     * - getWebDavPassword() — пароль WebDAV (🆕 v24.1.12).
+     * ⚠️ НЕ getUserDisplayName() — это имя Яндекс OAuth, к AppUser не относится.
      */
     private val tokenStorage = TokenStorage(application)
+    
+    /** 🆕 v24.1.12: репозиторий получает хранилище секретов. */
+    private val repository = FileManagerRepository(db, tokenStorage)
     
     // ============================================================
     // СОСТОЯНИЕ
@@ -78,16 +78,12 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
     private val _isVpnConnected = MutableLiveData(false)
     val isVpnConnected: LiveData<Boolean> = _isVpnConnected
     
-    /** Защита от параллельных загрузок. */
+    /** Защита от параллельных загрузок списка. */
     private var loadingInProgress: Boolean = false
-    
-    /** 🆕 v24.1.11: защита от двойного нажатия «Скачать». */
-    private var downloadInProgress: Boolean = false
     
     /**
      * 🆕 v23.4.9 (03.12.2026): текущий пользователь приложения.
-     * Читаем на каждый вызов (не кэшируем в поле) — профиль может
-     * смениться между экранами без пересоздания процесса.
+     * Читаем на каждый вызов — профиль может смениться между экранами.
      * null → личные папки не показываются (безопасный дефолт).
      */
     private val currentUserName: String?
@@ -97,6 +93,24 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
             Logger.log(TAG, "currentUserName error: ${e.message}")
             null
         }
+    
+    companion object {
+        /** 🆕 v24.1.12: подпапка кэша внутри cacheDir. */
+        private const val CACHE_SUBDIR = "file_manager"
+        
+        /** 🆕 v24.1.12: файлы старше этого срока удаляются из кэша. */
+        private const val CACHE_MAX_AGE_DAYS = 3L
+        
+        /** 🆕 v24.1.12: общий лимит кэша — 1 ГБ. */
+        private const val CACHE_MAX_BYTES = 1024L * 1024L * 1024L
+        
+        /**
+         * 🆕 v24.1.12: флаг загрузки — статический, чтобы пережил
+         * пересоздание ViewModel (загрузка теперь идёт в applicationScope).
+         */
+        @Volatile
+        private var downloadInProgress: Boolean = false
+    }
     
     // ============================================================
     // ИНИЦИАЛИЗАЦИЯ
@@ -109,8 +123,6 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
     /**
      * Проверяет наличие VPN-подключения (ZeroTier) и, если оно есть, загружает данные.
      * Если VPN нет — устанавливает ошибку.
-     * 🆕 Исправление: теперь это единый асинхронный поток, исключающий гонку 
-     * между инициализацией и вызовом openFolder из Activity.
      */
     private fun checkVpnConnectionAndLoad() {
         viewModelScope.launch {
@@ -130,7 +142,6 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
     
     /**
      * Проверяет, есть ли активное VPN-подключение.
-     * Аналог метода из MainActivity.
      */
     private fun isVpnActive(): Boolean {
         return try {
@@ -173,7 +184,6 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
         _items.value = emptyList()
         _error.value = null
         
-        // 🆕 Теперь загрузка ждёт завершения проверки VPN
         checkVpnConnectionAndLoad()
     }
     
@@ -249,6 +259,185 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
     }
     
     // ============================================================
+    // 🆕 v24.1.12: КЭШ ФАЙЛОВ (открытие не-видео)
+    // ============================================================
+    
+    /**
+     * 🆕 v24.1.12 (04.12.2026): скачать файл в кэш для открытия другим
+     * приложением, с колбэком прогресса.
+     *
+     * Раньше это делала Activity своим репозиторием, молча и без прогресса:
+     * PDF на 100 МБ выглядел как «зависло».
+     *
+     * @param onProgress вызывается в фоновом потоке: (скачано, всего).
+     * @param onResult вызывается в главном потоке: File — готов, null — ошибка.
+     */
+    fun prepareFileForOpen(
+        item: FileManagerItem,
+        onProgress: ((downloadedBytes: Long, totalBytes: Long) -> Unit)?,
+        onResult: (File?) -> Unit
+    ) {
+        if (item.isFolder) {
+            Logger.log(TAG, "prepareFileForOpen: '${item.name}' is a folder")
+            onResult(null)
+            return
+        }
+        
+        if (_isVpnConnected.value != true) {
+            Logger.log(TAG, "prepareFileForOpen: VPN not connected")
+            onResult(null)
+            return
+        }
+        
+        viewModelScope.launch {
+            val target = buildCacheTarget(item.name)
+            if (target == null) {
+                withContext(Dispatchers.Main) { onResult(null) }
+                return@launch
+            }
+            
+            Logger.log(TAG, "prepareFileForOpen: '${item.name}' → ${target.absolutePath}")
+            
+            val ok = repository.downloadFileToFile(
+                path = item.path,
+                targetFile = target,
+                onProgress = { downloaded, total ->
+                    try {
+                        onProgress?.invoke(downloaded, total)
+                    } catch (e: Exception) {
+                        Logger.log(TAG, "prepareFileForOpen: progress callback error: ${e.message}")
+                    }
+                }
+            )
+            
+            withContext(Dispatchers.Main) {
+                onResult(if (ok) target else null)
+            }
+        }
+    }
+    
+    /**
+     * 🆕 v24.1.12: файл назначения в кэше — cacheDir/file_manager/<имя>.
+     */
+    private fun buildCacheTarget(fileName: String): File? {
+        return try {
+            val ctx = getApplication<Application>()
+            val dir = File(ctx.cacheDir, CACHE_SUBDIR)
+            if (!dir.exists() && !dir.mkdirs()) {
+                Logger.log(TAG, "buildCacheTarget: cannot create ${dir.absolutePath}")
+                return null
+            }
+            File(dir, fileName)
+        } catch (e: Exception) {
+            Logger.log(TAG, "buildCacheTarget error: ${e.message}", e)
+            null
+        }
+    }
+    
+    /**
+     * 🆕 v24.1.12 (04.12.2026): чистка кэша файлового менеджера.
+     * Удаляет файлы старше 3 дней, затем при необходимости — самые старые,
+     * пока общий размер не уложится в 1 ГБ.
+     * Вызывается при открытии экрана, работает в фоне.
+     */
+    fun cleanupCache() {
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                val ctx = getApplication<Application>()
+                val dir = File(ctx.cacheDir, CACHE_SUBDIR)
+                if (!dir.exists()) {
+                    Logger.log(TAG, "cleanupCache: кэша нет")
+                    return@launch
+                }
+                
+                val now = System.currentTimeMillis()
+                val maxAgeMs = CACHE_MAX_AGE_DAYS * 24L * 60L * 60L * 1000L
+                var deleted = 0
+                var freed = 0L
+                
+                // 1. По возрасту
+                dir.listFiles()?.forEach { file ->
+                    if (now - file.lastModified() > maxAgeMs) {
+                        val len = file.length()
+                        if (file.delete()) {
+                            deleted++
+                            freed += len
+                        }
+                    }
+                }
+                
+                // 2. По размеру — от самых старых
+                var total = dir.listFiles()?.sumOf { it.length() } ?: 0L
+                if (total > CACHE_MAX_BYTES) {
+                    val files = dir.listFiles()?.sortedBy { it.lastModified() } ?: emptyList()
+                    for (file in files) {
+                        if (total <= CACHE_MAX_BYTES) break
+                        val len = file.length()
+                        if (file.delete()) {
+                            total -= len
+                            freed += len
+                            deleted++
+                        }
+                    }
+                }
+                
+                Logger.log(
+                    TAG,
+                    "cleanupCache: удалено $deleted файлов, " +
+                        "освобождено ${freed / (1024 * 1024)} МБ, осталось ${total / (1024 * 1024)} МБ"
+                )
+            } catch (e: Exception) {
+                Logger.log(TAG, "cleanupCache error: ${e.message}", e)
+            }
+        }
+    }
+    
+    // ============================================================
+    // 🆕 v24.1.12: СОЗДАНИЕ ПАПКИ НА ПК
+    // ============================================================
+    
+    /**
+     * 🆕 v24.1.12 (04.12.2026): создать папку в текущей (WebDAV MKCOL).
+     * @param name имя новой папки без пути.
+     */
+    fun createFolder(name: String, onResult: (Boolean, String?) -> Unit) {
+        val trimmed = name.trim()
+        if (trimmed.isEmpty()) {
+            onResult(false, "Имя не может быть пустым")
+            return
+        }
+        
+        if (trimmed.contains('/') || trimmed.contains('\\')) {
+            onResult(false, "Имя не может содержать / или \\")
+            return
+        }
+        
+        if (_isVpnConnected.value != true) {
+            Logger.log(TAG, "createFolder: VPN not connected")
+            onResult(false, "Нет подключения к ПК")
+            return
+        }
+        
+        val current = _currentPath.value ?: FileManagerRepository.ROOT_PATH
+        val newPath = if (current.endsWith("/")) "$current$trimmed" else "$current/$trimmed"
+        
+        Logger.log(TAG, "createFolder: '$trimmed' → $newPath")
+        
+        viewModelScope.launch {
+            val success = repository.createFolder(newPath)
+            
+            if (success) {
+                Logger.log(TAG, "createFolder OK: $newPath")
+                loadAll()
+                withContext(Dispatchers.Main) { onResult(true, null) }
+            } else {
+                Logger.log(TAG, "createFolder FAILED: $newPath")
+                withContext(Dispatchers.Main) { onResult(false, "Не удалось создать папку") }
+            }
+        }
+    }
+    
+    // ============================================================
     // 🆕 v24.1.11: ИСТОЧНИК ДЛЯ СТРИМИНГА (плеер без скачивания)
     // ============================================================
     
@@ -272,8 +461,7 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
     // ============================================================
     
     /**
-     * Скачивание файла в Downloads/BAZA.
-     * 🆕 v24.1.11: без прогресса — тонкая обёртка над потоковым методом.
+     * Скачивание файла в Downloads/BAZA без прогресса — обёртка.
      */
     fun downloadFile(item: FileManagerItem, onResult: (Boolean, String?) -> Unit) {
         downloadFileStreaming(item, null, onResult)
@@ -283,10 +471,13 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
      * 🆕 v24.1.11 (04.12.2026): скачивание ПОТОКОМ с прогрессом.
      * Файл пишется на диск кусками — память не растёт, 1.6 ГБ безопасно.
      *
-     * @param onProgress вызывается в ФОНОВОМ потоке (Dispatchers.IO):
-     *        (скачано байт, всего байт). total == -1, если сервер
-     *        не прислал размер. UI обновляй через runOnUiThread.
-     * @param onResult вызывается в главном потоке: (успех, текст ошибки).
+     * 🆕 v24.1.12: загрузка идёт в BaseApplication.applicationScope.
+     * Ушёл с экрана / повернул телефон — загрузка ПРОДОЛЖАЕТСЯ
+     * (раньше умирала вместе с Activity: viewModelScope). Колбэки при этом
+     * могут уже не дойти до UI — это нормально, файл всё равно сохранится.
+     *
+     * @param onProgress в ФОНОВОМ потоке: (скачано, всего). total == -1 — размер неизвестен.
+     * @param onResult в ГЛАВНОМ потоке: (успех, текст ошибки).
      */
     fun downloadFileStreaming(
         item: FileManagerItem,
@@ -320,39 +511,45 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
         
         downloadInProgress = true
         
-        viewModelScope.launch {
+        // 🆕 v24.1.12: applicationScope вместо viewModelScope — загрузка
+        // не отменяется при уничтожении Activity.
+        BaseApplication.applicationScope.launch {
             Logger.log(TAG, "downloadFile START: '${item.name}' → ${targetFile.absolutePath}")
             
             val success = repository.downloadFileToFile(
                 path = item.path,
                 targetFile = targetFile,
                 onProgress = { downloaded, total ->
-                    onProgress?.invoke(downloaded, total)
+                    try {
+                        onProgress?.invoke(downloaded, total)
+                    } catch (e: Exception) {
+                        Logger.log(TAG, "downloadFile: progress callback error: ${e.message}")
+                    }
                 }
             )
             
             downloadInProgress = false
             
             if (success) {
-                withContext(Dispatchers.IO) {
-                    scanFile(targetFile)
-                }
+                scanFile(targetFile)
                 Logger.log(TAG, "downloadFile OK: '${item.name}' (${targetFile.length()} bytes)")
-                withContext(Dispatchers.Main) {
-                    onResult(true, null)
-                }
             } else {
                 Logger.log(TAG, "downloadFile FAILED: '${item.name}'")
+            }
+            
+            try {
                 withContext(Dispatchers.Main) {
-                    onResult(false, "Не удалось скачать файл")
+                    onResult(success, if (success) null else "Не удалось скачать файл")
                 }
+            } catch (e: Exception) {
+                // Activity уже уничтожена — UI-колбэк не нужен, файл сохранён.
+                Logger.log(TAG, "downloadFile: result callback skipped (${e.message})")
             }
         }
     }
     
     /**
      * 🆕 v24.1.11: цель для скачивания — Downloads/BAZA/<имя>.
-     * Папка создаётся при необходимости.
      */
     private fun buildDownloadsTarget(fileName: String): File? {
         return try {
