@@ -3,7 +3,7 @@
 🆕 v23.4.9: экран файлового менеджера «📁 Файловый менеджер».
 Структура:
 - Toolbar: кнопка «Назад» (up), заголовок = имя текущей папки,
-  кнопка «Обновить» (pull-to-refresh тоже работает);
+  кнопки «Создать папку» (🆕 v24.1.12) и «Обновить» (pull-to-refresh тоже работает);
 - FrameLayout (контейнер для состояний):
   - SwipeRefreshLayout: обёртка над RecyclerView, чтобы потянуть вниз
     и обновить список;
@@ -34,15 +34,34 @@ M2-атрибуты (Theme.BAZA — Material 2).
         app:title="@string/file_manager_title"
         app:titleTextColor="@android:color/white">
 
-        <ImageButton
-            android:id="@+id/btnRefresh"
-            android:layout_width="48dp"
-            android:layout_height="48dp"
+        <!-- 🆕 v24.1.12: две кнопки в одном контейнере,
+             иначе они наезжают друг на друга при gravity=end -->
+        <LinearLayout
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
             android:layout_gravity="end"
-            android:src="@drawable/ic_sync"
-            android:background="@drawable/btn_dark_circle"
-            android:contentDescription="@string/file_manager_refresh"
-            android:tint="?attr/colorControlNormal" />
+            android:orientation="horizontal">
+
+            <!-- 🆕 v24.1.12: создать папку (WebDAV MKCOL) -->
+            <ImageButton
+                android:id="@+id/btnAddFolder"
+                android:layout_width="48dp"
+                android:layout_height="48dp"
+                android:src="@android:drawable/ic_menu_add"
+                android:background="@drawable/btn_dark_circle"
+                android:contentDescription="Создать папку"
+                android:tint="?attr/colorControlNormal" />
+
+            <ImageButton
+                android:id="@+id/btnRefresh"
+                android:layout_width="48dp"
+                android:layout_height="48dp"
+                android:src="@drawable/ic_sync"
+                android:background="@drawable/btn_dark_circle"
+                android:contentDescription="@string/file_manager_refresh"
+                android:tint="?attr/colorControlNormal" />
+
+        </LinearLayout>
 
     </com.google.android.material.appbar.MaterialToolbar>
 
