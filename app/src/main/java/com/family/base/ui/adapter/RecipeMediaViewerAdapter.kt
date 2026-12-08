@@ -26,14 +26,12 @@ import java.io.File
  * 
  * Все файлы локальные (file:// URI), никакой сети/авторизации.
  * 
- * 🆕 v24.1.16 (08.12.2026): FIX бага «звук видео в фоне после закрытия Activity».
- * Адаптер хранит множество всех активных ExoPlayer (activePlayers).
- * Activity в onDestroy() вызывает releaseAllPlayers() — это гарантирует
- * освобождение ВСЕХ плееров при любом сценарии закрытия.
- * 
- * @param recipeId ID рецепта (для построения путей к файлам)
- * @param mediaList Список всех медиа рецепта (фото + видео вперемешку)
- * @param onVideoEnded Колбэк для автоперехода к следующему элементу после окончания видео
+ * 🆕 v24.1.16 (08.12.2026): FIX бага «звук видео на фото».
+ * Видео играет ТОЛЬКО на активной странице ViewPager.
+ * На всех остальных страницах (включая offscreenPageLimit=1) плеер
+ * готовится, но стоит на паузе (playWhenReady=false).
+ * setActivePage(position) вызывается Activity при смене страницы —
+ * запускает плеер на новой позиции, ставит на паузу все остальные.
  */
 class RecipeMediaViewerAdapter(
     private val recipeId: String,
@@ -47,8 +45,11 @@ class RecipeMediaViewerAdapter(
         private const val TYPE_VIDEO = 1
     }
 
-    /** 🆕 v24.1.16: все активные ExoPlayer — для гарантированного освобождения в onDestroy(). */
-    private val activePlayers = mutableSetOf<ExoPlayer>()
+    /** 🆕 v24.1.16: мапа позиция→плеер. Нужно, чтобы знать, какой плеер на какой странице. */
+    private val activePlayersByPosition = mutableMapOf<Int, ExoPlayer>()
+    
+    /** 🆕 v24.1.16: текущая активная позиция (-1 = ни одна). */
+    private var activePosition: Int = -1
 
     override fun getItemViewType(position: Int): Int {
         return when (mediaList[position].mediaType) {
@@ -71,7 +72,7 @@ class RecipeMediaViewerAdapter(
 
         when (holder) {
             is PhotoViewHolder -> bindPhoto(holder, media)
-            is VideoViewHolder -> bindVideo(holder, media)
+            is VideoViewHolder -> bindVideo(holder, media, position)
         }
     }
 
@@ -86,25 +87,35 @@ class RecipeMediaViewerAdapter(
     override fun getItemCount(): Int = mediaList.size
 
     // ============================================================
-    // 🆕 v24.1.16: ГАРАНТИРОВАННОЕ ОСВОБОЖДЕНИЕ ВСЕХ ПЛЕЕРОВ
+    // 🆕 v24.1.16: УПРАВЛЕНИЕ АКТИВНОЙ СТРАНИЦЕЙ
     // ============================================================
     /**
+     * Вызывается из Activity при смене страницы ViewPager.
+     * Запускает видео на активной позиции, ставит на паузу все остальные.
+     * Фото игнорируются (у них нет плееров).
+     */
+    fun setActivePage(position: Int) {
+        Logger.log(TAG, "setActivePage: $position (was $activePosition)")
+        activePosition = position
+        activePlayersByPosition.forEach { (pos, player) ->
+            player.playWhenReady = (pos == position)
+        }
+    }
+
+    /**
      * Освобождает ВСЕ активные ExoPlayer.
-     * Вызывается из RecipeMediaViewerActivity.onDestroy() —
-     * это единственный надёжный способ остановить звук при закрытии Activity,
-     * т.к. onViewRecycled не вызывается для видимых ViewHolder'ов.
+     * Вызывается из RecipeMediaViewerActivity.onDestroy().
      */
     fun releaseAllPlayers() {
-        Logger.log(TAG, "releaseAllPlayers: active=${activePlayers.size}")
-        // Копируем в список, т.к. releasePlayer() меняет activePlayers
-        val snapshot = activePlayers.toList()
-        activePlayers.clear()
+        Logger.log(TAG, "releaseAllPlayers: active=${activePlayersByPosition.size}")
+        val snapshot = activePlayersByPosition.values.toList()
+        activePlayersByPosition.clear()
         snapshot.forEach { player ->
             try {
                 player.stop()
                 player.release()
             } catch (e: Exception) {
-                Logger.log(TAG, "releaseAllPlayers: error releasing player: ${e.message}", e)
+                Logger.log(TAG, "releaseAllPlayers: error: ${e.message}", e)
             }
         }
     }
@@ -151,7 +162,12 @@ class RecipeMediaViewerAdapter(
     // ============================================================
     // ВИДЕО
     // ============================================================
-    private fun bindVideo(holder: VideoViewHolder, media: RecipeMediaEntity) {
+    /**
+     * 🆕 v24.1.16: bindVideo принимает позицию.
+     * Создаёт ExoPlayer, но НЕ запускает (playWhenReady=false).
+     * Запуск произойдёт в setActivePage(), когда страница станет активной.
+     */
+    private fun bindVideo(holder: VideoViewHolder, media: RecipeMediaEntity, position: Int) {
         val context = holder.itemView.context
         val fileName = media.imageUrl
         if (fileName.isNullOrBlank()) {
@@ -167,14 +183,16 @@ class RecipeMediaViewerAdapter(
 
         holder.progressBar.visibility = View.VISIBLE
 
-        // 🆕 v24.1.16: сначала освобождаем старый плеер (если был) —
-        // защита от утечки при переиспользовании ViewHolder.
+        // 🆕 v24.1.16: сначала освобождаем старый плеер (если был)
         holder.releasePlayer()
+
+        // Сохраняем позицию в ViewHolder
+        holder.currentPosition = position
 
         // Создаём ExoPlayer для локального файла
         val player = ExoPlayer.Builder(context).build()
-        // 🆕 v24.1.16: регистрируем в activePlayers
-        activePlayers.add(player)
+        // 🆕 v24.1.16: регистрируем в мапе
+        activePlayersByPosition[position] = player
         holder.playerView.player = player
         holder.player = player
 
@@ -184,7 +202,9 @@ class RecipeMediaViewerAdapter(
 
         player.setMediaItem(mediaItem)
         player.prepare()
-        player.playWhenReady = true
+        
+        // 🆕 v24.1.16: играем только если это активная страница
+        player.playWhenReady = (position == activePosition)
 
         // Listener для автоперехода по окончании
         player.addListener(object : Player.Listener {
@@ -217,7 +237,6 @@ class RecipeMediaViewerAdapter(
         val progressBar: ProgressBar = view.findViewById(R.id.progressBar)
 
         init {
-            // Фото — видим, видео — скрыто
             photoView.visibility = View.VISIBLE
             view.findViewById<PlayerView>(R.id.playerView).visibility = View.GONE
         }
@@ -227,9 +246,10 @@ class RecipeMediaViewerAdapter(
         val playerView: PlayerView = view.findViewById(R.id.playerView)
         val progressBar: ProgressBar = view.findViewById(R.id.progressBar)
         var player: ExoPlayer? = null
+        /** 🆕 v24.1.16: текущая позиция этого ViewHolder. */
+        var currentPosition: Int = -1
 
         init {
-            // Видео — видимо, фото — скрыто
             view.findViewById<PhotoView>(R.id.photoView).visibility = View.GONE
             playerView.visibility = View.VISIBLE
         }
@@ -241,9 +261,11 @@ class RecipeMediaViewerAdapter(
                     playerView.player = null
                     p.stop()
                     p.release()
-                    // 🆕 v24.1.16: удаляем из множества активных
-                    activePlayers.remove(p)
-                    Logger.log(TAG, "releasePlayer: done")
+                    // 🆕 v24.1.16: удаляем из мапы по позиции
+                    if (currentPosition >= 0) {
+                        activePlayersByPosition.remove(currentPosition)
+                    }
+                    Logger.log(TAG, "releasePlayer: done (pos=$currentPosition)")
                 } catch (e: Exception) {
                     Logger.log(TAG, "releasePlayer error: ${e.message}", e)
                 }
