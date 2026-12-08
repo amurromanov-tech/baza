@@ -1,7 +1,6 @@
 package com.family.base.ui
 
 import android.os.Bundle
-import android.view.View
 import android.widget.Toast
 import androidx.appcompat.app.AppCompatActivity
 import androidx.lifecycle.lifecycleScope
@@ -29,6 +28,11 @@ import kotlinx.coroutines.withContext
  *   - EXTRA_START_INDEX: Int — индекс стартового элемента
  *
  * Все файлы локальные (на телефоне), никакой сети/авторизации.
+ *
+ * 🆕 v24.1.16 (08.12.2026): FIX бага «звук видео в фоне после закрытия Activity».
+ * В onDestroy() вызываем adapter.releaseAllPlayers() — это гарантирует
+ * освобождение ВСЕХ ExoPlayer при любом сценарии закрытия (свайп назад,
+ * кнопка «Назад», система убила Activity).
  */
 class RecipeMediaViewerActivity : AppCompatActivity() {
 
@@ -182,8 +186,20 @@ class RecipeMediaViewerActivity : AppCompatActivity() {
         }
     }
 
+    // ============================================================
+    // 🆕 v24.1.16: ГАРАНТИРОВАННОЕ ОСВОБОЖДЕНИЕ ПЛЕЕРОВ
+    // ============================================================
     override fun onDestroy() {
         super.onDestroy()
-        Logger.log(TAG, "onDestroy called")
+        Logger.log(TAG, "onDestroy: releasing all players")
+        // 🆕 v24.1.16: освобождаем ВСЕ активные ExoPlayer.
+        // Это единственный надёжный способ остановить звук при закрытии Activity,
+        // т.к. onViewRecycled не вызывается для видимых ViewHolder'ов.
+        try {
+            adapter?.releaseAllPlayers()
+        } catch (e: Exception) {
+            Logger.log(TAG, "onDestroy: error releasing players: ${e.message}", e)
+        }
+        adapter = null
     }
 }
