@@ -1,0 +1,42 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+🆕 v23.4.9 (08.12.2026): страница медиа в RecipeMediaViewerActivity.
+FrameLayout содержит два контейнера:
+- PhotoView (фото) — виден по умолчанию, поддерживает зум двумя пальцами
+- PlayerView (видео) — скрыт по умолчанию, показывается для видео
+Адаптер RecipeMediaViewerAdapter переключает видимость в onBindViewHolder.
+ProgressBar по центру — индикатор загрузки (для фото через Coil, для видео через ExoPlayer).
+M2-атрибуты (Theme.BAZA — Material 2).
+-->
+<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:background="@android:color/black">
+
+    <!-- Фото (PhotoView с зумом) -->
+    <com.github.chrisbanes.photoview.PhotoView
+        android:id="@+id/photoView"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:visibility="visible" />
+
+    <!-- Видео (ExoPlayer PlayerView) -->
+    <androidx.media3.ui.PlayerView
+        android:id="@+id/playerView"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:visibility="gone"
+        app:resize_mode="fit"
+        app:show_buffering="when_playing"
+        app:use_controller="true" />
+
+    <!-- Индикатор загрузки (по центру) -->
+    <ProgressBar
+        android:id="@+id/progressBar"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_gravity="center"
+        android:visibility="gone" />
+
+</FrameLayout>
