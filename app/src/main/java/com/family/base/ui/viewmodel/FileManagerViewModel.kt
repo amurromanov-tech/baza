@@ -19,7 +19,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
-import java.util.Locale
 
 /**
 🆕 v23.4.9: ViewModel экрана файлового менеджера.
@@ -44,7 +43,8 @@ createFolder() — создание папки на ПК (WebDAV MKCOL).
 🆕 v24.1.17 (08.12.2026):
 listFoldersOnly() — список только папок (для диалога выбора цели).
 moveFolder() — перемещение папки на ПК (WebDAV MOVE).
-downloadFolderStreaming() — рекурсивное скачивание папки с прогрессом.
+downloadFolderStreaming() — рекурсивное скачивание папки с прогрессом
+(файлы + байты), суффиксы _1/_2 при конфликте имён.
 */
 class FileManagerViewModel(application: Application) : AndroidViewModel(application) {
 
@@ -62,6 +62,18 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
 
     /** 🆕 v24.1.12: репозиторий получает хранилище секретов. */
     private val repository = FileManagerRepository(db, tokenStorage)
+
+    /**
+    🆕 v24.1.17: файл, который нужно скачать при обходе папки.
+    @param remotePath полный путь на WebDAV.
+    @param relativePath путь относительно корня скачиваемой папки.
+    @param sizeBytes размер из PROPFIND (0, если сервер не прислал).
+    */
+    private data class PendingFile(
+        val remotePath: String,
+        val relativePath: String,
+        val sizeBytes: Long
+    )
 
     // ============================================================
     // СОСТОЯНИЕ
@@ -154,7 +166,8 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
     private fun isVpnActive(): Boolean {
         return try {
             val context = getApplication<Application>().applicationContext
-            val connectivityManager = context.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+            val connectivityManager =
+                context.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
                 val network = connectivityManager.activeNetwork ?: return false
                 val capabilities = connectivityManager.getNetworkCapabilities(network) ?: return false
@@ -707,13 +720,17 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
         val normalizedSource = item.path.trimEnd('/')
         val normalizedTarget = targetParentPath.trimEnd('/')
         if (normalizedTarget == normalizedSource ||
-            normalizedTarget.startsWith("$normalizedSource/")) {
-            Logger.log(TAG, "moveFolder: cannot move folder into itself or nested: $normalizedSource → $normalizedTarget")
+            normalizedTarget.startsWith("$normalizedSource/")
+        ) {
+            Logger.log(
+                TAG,
+                "moveFolder: cannot move folder into itself or nested: $normalizedSource → $normalizedTarget"
+            )
             onResult(false, "Нельзя переместить папку в саму себя или в вложенную папку")
             return
         }
 
-        // Нельзя перемещать в ту же родительскую папку — это нет операции.
+        // Нельзя перемещать в ту же родительскую папку — это не операция.
         val currentParent = normalizedSource.substringBeforeLast('/', missingDelimiterValue = "")
         if (normalizedTarget == currentParent) {
             Logger.log(TAG, "moveFolder: target is same parent, skip")
@@ -747,6 +764,8 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
     🆕 v24.1.17 (08.12.2026): рекурсивное скачивание папки в Downloads/BAZA/Имя_папки/.
     При конфликте имён добавляет суффикс _1, _2 и т.д.
     Прогресс: (скачано файлов, всего файлов, скачано байт, всего байт).
+    Общий размер берётся из PROPFIND (sizeBytes). Если сервер не отдал
+    размеры — bytesTotal == 0, и UI покажет только мегабайты без процентов.
     Загрузка идёт в applicationScope — ушёл с экрана, загрузка продолжается.
     @param onProgress в ФОНОВОМ потоке: (filesDone, filesTotal, bytesDone, bytesTotal).
     @param onResult в ГЛАВНОМ потоке: (успех, текст ошибки).
@@ -779,11 +798,10 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
                 Logger.log(TAG, "downloadFolderStreaming START: '${item.name}'")
 
                 // 1. Собираем все файлы рекурсивно.
-                data class PendingFile(val remotePath: String, val relativePath: String)
                 val pendingFiles = mutableListOf<PendingFile>()
-                val collectResult = collectFilesRecursive(item.path, "", pendingFiles)
+                val collectOk = collectFilesRecursive(item.path, "", pendingFiles)
 
-                if (!collectResult) {
+                if (!collectOk) {
                     folderDownloadInProgress = false
                     withContext(Dispatchers.Main) {
                         onResult(false, "Не удалось получить список файлов папки")
@@ -794,14 +812,19 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
                 if (pendingFiles.isEmpty()) {
                     folderDownloadInProgress = false
                     withContext(Dispatchers.Main) {
-                        onResult(false, "Папка пуста")
+                        onResult(false, "В папке нет файлов")
                     }
                     return@launch
                 }
 
                 val filesTotal = pendingFiles.size
-                val bytesTotal = pendingFiles.sumOf { 0L } // размеры неизвестны заранее
-                Logger.log(TAG, "downloadFolderStreaming: collected $filesTotal files")
+                // 🆕 v24.1.17-fix: реальный общий размер из PROPFIND (0, если неизвестен).
+                val bytesTotal = pendingFiles.sumOf { it.sizeBytes }
+                Logger.log(
+                    TAG,
+                    "downloadFolderStreaming: collected $filesTotal files, " +
+                        "${bytesTotal / (1024 * 1024)} МБ"
+                )
 
                 // 2. Создаём корневую папку на телефоне с суффиксом при конфликте.
                 val rootLocalDir = buildUniqueFolderDir(item.name)
@@ -819,21 +842,18 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
                 var anyFailed = false
 
                 for (pending in pendingFiles) {
-                    // Определяем локальный путь: rootLocalDir + relativePath
-                    val localFile = if (pending.relativePath.isEmpty()) {
-                        File(rootLocalDir, pending.remotePath.substringAfterLast('/'))
-                    } else {
-                        File(rootLocalDir, pending.relativePath)
-                    }
+                    val localFile = File(rootLocalDir, pending.relativePath)
 
-                    // Создаём родительскую папку, если нужно.
-                    localFile.parentFile?.let { parent ->
-                        if (!parent.exists() && !parent.mkdirs()) {
-                            Logger.log(TAG, "downloadFolderStreaming: cannot create dir ${parent.absolutePath}")
-                            anyFailed = true
-                            filesDone++
-                            continue
-                        }
+                    // 🆕 v24.1.17-fix: без ?.let — continue внутри лямбды запрещён в Kotlin.
+                    val parent = localFile.parentFile
+                    if (parent != null && !parent.exists() && !parent.mkdirs()) {
+                        Logger.log(
+                            TAG,
+                            "downloadFolderStreaming: cannot create dir ${parent.absolutePath}"
+                        )
+                        anyFailed = true
+                        filesDone++
+                        continue
                     }
 
                     val ok = repository.downloadFileToFile(
@@ -843,9 +863,17 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
                             // Промежуточный прогресс по байтам текущего файла.
                             // filesDone ещё не увеличен — текущий файл в процессе.
                             try {
-                                onProgress?.invoke(filesDone, filesTotal, bytesDone + downloaded, bytesTotal)
+                                onProgress?.invoke(
+                                    filesDone,
+                                    filesTotal,
+                                    bytesDone + downloaded,
+                                    bytesTotal
+                                )
                             } catch (e: Exception) {
-                                Logger.log(TAG, "downloadFolderStreaming: progress callback error: ${e.message}")
+                                Logger.log(
+                                    TAG,
+                                    "downloadFolderStreaming: progress callback error: ${e.message}"
+                                )
                             }
                         }
                     )
@@ -862,7 +890,10 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
                     try {
                         onProgress?.invoke(filesDone, filesTotal, bytesDone, bytesTotal)
                     } catch (e: Exception) {
-                        Logger.log(TAG, "downloadFolderStreaming: progress callback error: ${e.message}")
+                        Logger.log(
+                            TAG,
+                            "downloadFolderStreaming: progress callback error: ${e.message}"
+                        )
                     }
                 }
 
@@ -883,7 +914,10 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
                         )
                     }
                 } catch (e: Exception) {
-                    Logger.log(TAG, "downloadFolderStreaming: result callback skipped (${e.message})")
+                    Logger.log(
+                        TAG,
+                        "downloadFolderStreaming: result callback skipped (${e.message})"
+                    )
                 }
             } catch (e: Exception) {
                 Logger.log(TAG, "downloadFolderStreaming error: ${e.message}", e)
@@ -909,7 +943,7 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
     private suspend fun collectFilesRecursive(
         remotePath: String,
         relativePath: String,
-        out: MutableList<Pair<String, String>>
+        out: MutableList<PendingFile>
     ): Boolean {
         val result = repository.listAll(remotePath, currentUserName)
         val items = result.getOrNull() ?: return false
@@ -925,7 +959,13 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
                 val ok = collectFilesRecursive(child.path, childRelative, out)
                 if (!ok) return false
             } else {
-                out.add(Pair(child.path, childRelative))
+                out.add(
+                    PendingFile(
+                        remotePath = child.path,
+                        relativePath = childRelative,
+                        sizeBytes = child.sizeBytes ?: 0L
+                    )
+                )
             }
         }
         return true
