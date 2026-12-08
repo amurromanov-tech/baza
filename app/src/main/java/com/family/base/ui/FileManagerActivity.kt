@@ -18,6 +18,7 @@ import com.family.base.data.model.FileManagerItem
 import com.family.base.data.repository.FileManagerRepository
 import com.family.base.databinding.ActivityFileManagerBinding
 import com.family.base.ui.adapter.FileManagerAdapter
+import com.family.base.ui.adapter.MoveFolderWebDavAdapter
 import com.family.base.ui.viewmodel.FileManagerViewModel
 import com.family.base.util.Logger
 import java.io.File
@@ -69,6 +70,9 @@ class FileManagerActivity : AppCompatActivity() {
     private lateinit var viewModel: FileManagerViewModel
     private lateinit var adapter: FileManagerAdapter
     private var currentPath: String = FileManagerRepository.ROOT_PATH
+
+    /** 🆕 v24.1.17: адаптер для диалога перемещения папки. */
+    private var moveFolderAdapter: MoveFolderWebDavAdapter? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -742,7 +746,7 @@ class FileManagerActivity : AppCompatActivity() {
         val bytesDoneMb = bytesDone / (1024.0 * 1024.0)
         return if (bytesTotal > 0) {
             val bytesTotalMb = bytesTotal / (1024.0 * 1024.0)
-            val percent = if (bytesTotal > 0) (bytesDone * 100 / bytesTotal).toInt() else 0
+            val percent = (bytesDone * 100 / bytesTotal).toInt()
             String.format(
                 Locale.getDefault(),
                 "Скачано %d из %d файлов (%d %% · %.0f из %.0f МБ)",
@@ -795,34 +799,12 @@ class FileManagerActivity : AppCompatActivity() {
         var currentNavPath = FileManagerRepository.ROOT_PATH
 
         // Адаптер для списка папок
-        val folderAdapter = object : androidx.recyclerview.widget.RecyclerView.Adapter<FolderViewHolder>() {
-            private var folders: List<FileManagerItem> = emptyList()
-
-            fun submitList(newFolders: List<FileManagerItem>) {
-                folders = newFolders
-                notifyDataSetChanged()
-            }
-
-            override fun onCreateViewHolder(parent: android.view.ViewGroup, viewType: Int): FolderViewHolder {
-                val view = layoutInflater.inflate(R.layout.item_move_folder_webdav, parent, false)
-                return FolderViewHolder(view)
-            }
-
-            override fun onBindViewHolder(holder: FolderViewHolder, position: Int) {
-                val folder = folders[position]
-                holder.tvFolderName.text = "📁 ${folder.name}"
-                holder.itemView.setOnClickListener {
-                    // Переход в подпапку
-                    currentNavPath = folder.path
-                    loadFoldersForMove(currentNavPath, tvBreadcrumbs, this, btnGoUp, btnGoRoot)
-                }
-            }
-
-            override fun getItemCount(): Int = folders.size
+        moveFolderAdapter = MoveFolderWebDavAdapter { folder ->
+            currentNavPath = folder.path
+            loadFoldersForMove(currentNavPath, tvBreadcrumbs, btnGoUp, btnGoRoot)
         }
-
-        rvFolders.layoutManager = androidx.recyclerview.widget.LinearLayoutManager(this)
-        rvFolders.adapter = folderAdapter
+        rvFolders.layoutManager = LinearLayoutManager(this)
+        rvFolders.adapter = moveFolderAdapter
 
         // Кнопка "Вверх"
         btnGoUp.setOnClickListener {
@@ -833,13 +815,13 @@ class FileManagerActivity : AppCompatActivity() {
             val parentPath = currentNavPath.substringBeforeLast('/')
                 .ifEmpty { FileManagerRepository.ROOT_PATH }
             currentNavPath = parentPath
-            loadFoldersForMove(currentNavPath, tvBreadcrumbs, folderAdapter, btnGoUp, btnGoRoot)
+            loadFoldersForMove(currentNavPath, tvBreadcrumbs, btnGoUp, btnGoRoot)
         }
 
         // Кнопка "В корень"
         btnGoRoot.setOnClickListener {
             currentNavPath = FileManagerRepository.ROOT_PATH
-            loadFoldersForMove(currentNavPath, tvBreadcrumbs, folderAdapter, btnGoUp, btnGoRoot)
+            loadFoldersForMove(currentNavPath, tvBreadcrumbs, btnGoUp, btnGoRoot)
         }
 
         // Кнопка "Переместить сюда"
@@ -878,7 +860,7 @@ class FileManagerActivity : AppCompatActivity() {
         dialog.show()
 
         // Первоначальная загрузка списка папок
-        loadFoldersForMove(currentNavPath, tvBreadcrumbs, folderAdapter, btnGoUp, btnGoRoot)
+        loadFoldersForMove(currentNavPath, tvBreadcrumbs, btnGoUp, btnGoRoot)
     }
 
     /**
@@ -887,7 +869,6 @@ class FileManagerActivity : AppCompatActivity() {
     private fun loadFoldersForMove(
         path: String,
         tvBreadcrumbs: TextView,
-        adapter: androidx.recyclerview.widget.RecyclerView.Adapter<*>,
         btnGoUp: com.google.android.material.button.MaterialButton,
         btnGoRoot: com.google.android.material.button.MaterialButton
     ) {
@@ -899,8 +880,7 @@ class FileManagerActivity : AppCompatActivity() {
                 }
 
                 // Обновляем адаптер
-                @Suppress("UNCHECKED_CAST")
-                (adapter as? FolderAdapter)?.submitList(folders)
+                moveFolderAdapter?.submitList(folders)
 
                 // Обновляем хлебные крошки
                 tvBreadcrumbs.text = if (path == FileManagerRepository.ROOT_PATH) {
@@ -913,19 +893,5 @@ class FileManagerActivity : AppCompatActivity() {
                 btnGoUp.visibility = if (path == FileManagerRepository.ROOT_PATH) View.GONE else View.VISIBLE
             }
         }
-    }
-
-    /**
-     * 🆕 v24.1.17: ViewHolder для списка папок в диалоге перемещения.
-     */
-    inner class FolderViewHolder(view: View) : androidx.recyclerview.widget.RecyclerView.ViewHolder(view) {
-        val tvFolderName: TextView = view.findViewById(R.id.tvFolderName)
-    }
-
-    /**
-     * 🆕 v24.1.17: интерфейс адаптера для списка папок.
-     */
-    interface FolderAdapter {
-        fun submitList(folders: List<FileManagerItem>)
     }
 }
