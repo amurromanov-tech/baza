@@ -26,6 +26,11 @@ import java.io.File
  * 
  * Все файлы локальные (file:// URI), никакой сети/авторизации.
  * 
+ * 🆕 v24.1.16 (08.12.2026): FIX бага «звук видео в фоне после закрытия Activity».
+ * Адаптер хранит множество всех активных ExoPlayer (activePlayers).
+ * Activity в onDestroy() вызывает releaseAllPlayers() — это гарантирует
+ * освобождение ВСЕХ плееров при любом сценарии закрытия.
+ * 
  * @param recipeId ID рецепта (для построения путей к файлам)
  * @param mediaList Список всех медиа рецепта (фото + видео вперемешку)
  * @param onVideoEnded Колбэк для автоперехода к следующему элементу после окончания видео
@@ -41,6 +46,9 @@ class RecipeMediaViewerAdapter(
         private const val TYPE_PHOTO = 0
         private const val TYPE_VIDEO = 1
     }
+
+    /** 🆕 v24.1.16: все активные ExoPlayer — для гарантированного освобождения в onDestroy(). */
+    private val activePlayers = mutableSetOf<ExoPlayer>()
 
     override fun getItemViewType(position: Int): Int {
         return when (mediaList[position].mediaType) {
@@ -60,7 +68,6 @@ class RecipeMediaViewerAdapter(
 
     override fun onBindViewHolder(holder: RecyclerView.ViewHolder, position: Int) {
         val media = mediaList[position]
-        val context = holder.itemView.context
 
         when (holder) {
             is PhotoViewHolder -> bindPhoto(holder, media)
@@ -77,6 +84,30 @@ class RecipeMediaViewerAdapter(
     }
 
     override fun getItemCount(): Int = mediaList.size
+
+    // ============================================================
+    // 🆕 v24.1.16: ГАРАНТИРОВАННОЕ ОСВОБОЖДЕНИЕ ВСЕХ ПЛЕЕРОВ
+    // ============================================================
+    /**
+     * Освобождает ВСЕ активные ExoPlayer.
+     * Вызывается из RecipeMediaViewerActivity.onDestroy() —
+     * это единственный надёжный способ остановить звук при закрытии Activity,
+     * т.к. onViewRecycled не вызывается для видимых ViewHolder'ов.
+     */
+    fun releaseAllPlayers() {
+        Logger.log(TAG, "releaseAllPlayers: active=${activePlayers.size}")
+        // Копируем в список, т.к. releasePlayer() меняет activePlayers
+        val snapshot = activePlayers.toList()
+        activePlayers.clear()
+        snapshot.forEach { player ->
+            try {
+                player.stop()
+                player.release()
+            } catch (e: Exception) {
+                Logger.log(TAG, "releaseAllPlayers: error releasing player: ${e.message}", e)
+            }
+        }
+    }
 
     // ============================================================
     // ФОТО
@@ -136,9 +167,16 @@ class RecipeMediaViewerAdapter(
 
         holder.progressBar.visibility = View.VISIBLE
 
+        // 🆕 v24.1.16: сначала освобождаем старый плеер (если был) —
+        // защита от утечки при переиспользовании ViewHolder.
+        holder.releasePlayer()
+
         // Создаём ExoPlayer для локального файла
         val player = ExoPlayer.Builder(context).build()
+        // 🆕 v24.1.16: регистрируем в activePlayers
+        activePlayers.add(player)
         holder.playerView.player = player
+        holder.player = player
 
         val mediaItem = MediaItem.Builder()
             .setUri(Uri.fromFile(file))
@@ -169,8 +207,6 @@ class RecipeMediaViewerAdapter(
                 }
             }
         })
-
-        holder.player = player
     }
 
     // ============================================================
@@ -199,13 +235,19 @@ class RecipeMediaViewerAdapter(
         }
 
         fun releasePlayer() {
-            try {
-                playerView.player = null
-                player?.release()
+            val p = player
+            if (p != null) {
+                try {
+                    playerView.player = null
+                    p.stop()
+                    p.release()
+                    // 🆕 v24.1.16: удаляем из множества активных
+                    activePlayers.remove(p)
+                    Logger.log(TAG, "releasePlayer: done")
+                } catch (e: Exception) {
+                    Logger.log(TAG, "releasePlayer error: ${e.message}", e)
+                }
                 player = null
-                Logger.log(TAG, "releasePlayer: done")
-            } catch (e: Exception) {
-                Logger.log(TAG, "releasePlayer error: ${e.message}", e)
             }
         }
     }
