@@ -33,6 +33,11 @@ import kotlinx.coroutines.withContext
  * В onDestroy() вызываем adapter.releaseAllPlayers() — это гарантирует
  * освобождение ВСЕХ ExoPlayer при любом сценарии закрытия (свайп назад,
  * кнопка «Назад», система убила Activity).
+ *
+ * 🆕 v24.1.16 (08.12.2026): FIX бага «звук видео слышен на фото».
+ * Видео играет ТОЛЬКО на активной странице ViewPager.
+ * При смене страницы (onPageSelected) вызываем adapter.setActivePage(position) —
+ * это запускает плеер на новой позиции и ставит на паузу все остальные.
  */
 class RecipeMediaViewerActivity : AppCompatActivity() {
 
@@ -149,11 +154,16 @@ class RecipeMediaViewerActivity : AppCompatActivity() {
             binding.viewPager.setCurrentItem(startIndex, false)
         }
 
+        // 🆕 v24.1.16: запускаем видео на стартовой странице (если это видео)
+        a.setActivePage(startIndex)
+
         // Обновляем заголовок при смене страницы
         binding.viewPager.registerOnPageChangeCallback(object : ViewPager2.OnPageChangeCallback() {
             override fun onPageSelected(position: Int) {
                 super.onPageSelected(position)
                 updateTitle(position)
+                // 🆕 v24.1.16: запускаем видео на новой странице, ставим на паузу остальные
+                adapter?.setActivePage(position)
             }
         })
 
