@@ -1,0 +1,39 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+🆕 v23.4.9 (08.12.2026): полноэкранный просмотр медиа РЕЦЕПТА.
+Листаем свайпом влево/вправо ВСЕ медиа одного рецепта —
+фото и видео вперемешку, в порядке из БД.
+Фото — PhotoView (зум двумя пальцами), видео — Media3 PlayerView
+с автопереходом к следующему элементу по окончании.
+Все файлы локальные (на телефоне), никакой сети/авторизации.
+Структура простая, как в activity_file_manager.xml:
+- MaterialToolbar: «Назад» + заголовок «📷 2 из 5» / «🎬 3 из 5»;
+- ViewPager2: страницы медиа (адаптер RecipeMediaViewerAdapter).
+M2-атрибуты (Theme.BAZA — Material 2).
+-->
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto"
+    xmlns:tools="http://schemas.android.com/tools"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:background="@android:color/black"
+    android:orientation="vertical">
+
+    <!-- Toolbar -->
+    <com.google.android.material.appbar.MaterialToolbar
+        android:id="@+id/toolbar"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:background="@android:color/black"
+        app:navigationIcon="?attr/homeAsUpIndicator"
+        app:titleTextColor="@android:color/white"
+        tools:title="📷 2 из 5" />
+
+    <!-- Страницы медиа (фото + видео вперемешку) -->
+    <androidx.viewpager2.widget.ViewPager2
+        android:id="@+id/viewPager"
+        android:layout_width="match_parent"
+        android:layout_height="0dp"
+        android:layout_weight="1" />
+
+</LinearLayout>
