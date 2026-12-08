@@ -49,6 +49,9 @@ class RecipeDetailActivity : AppCompatActivity() {
     /** 🆕 Адаптер сетки медиа. Создаётся лениво в loadMedia, когда известен recipeId. */
     private var mediaAdapter: RecipeMediaGridAdapter? = null
 
+    /** 🆕 v23.4.9 (08.12.2026): полный список медиа рецепта — для RecipeMediaViewerActivity. */
+    private var allMedia: List<RecipeMediaEntity> = emptyList()
+
     private val currentUser: String
         get() = tokenStorage.getCurrentUser()
             ?: tokenStorage.getUserDisplayName()
@@ -92,6 +95,7 @@ class RecipeDetailActivity : AppCompatActivity() {
             finish()
             return
         }
+
         Logger.log(TAG, "onCreate: recipeId=$recipeId, currentUser=$currentUser")
 
         // 🆕 Настраиваем RecyclerView сразу (до загрузки данных).
@@ -113,7 +117,6 @@ class RecipeDetailActivity : AppCompatActivity() {
         supportActionBar?.setDisplayHomeAsUpEnabled(true)
         supportActionBar?.setDisplayShowHomeEnabled(true)
         supportActionBar?.title = "🍳 Рецепт"
-
         binding.toolbar.setNavigationOnClickListener {
             Logger.log(TAG, "toolbar up clicked")
             finishWithResultIfChanged()
@@ -156,7 +159,6 @@ class RecipeDetailActivity : AppCompatActivity() {
     // ============================================================
     // 🆕 СЕТКА МЕДИА (RecyclerView + GridLayoutManager 3)
     // ============================================================
-
     private fun setupMediaGrid() {
         binding.mediaGrid.layoutManager = GridLayoutManager(this, 3)
         binding.mediaGrid.isNestedScrollingEnabled = false
@@ -167,7 +169,7 @@ class RecipeDetailActivity : AppCompatActivity() {
         val rid = recipe?.id ?: return
         Logger.log(TAG, "loadMedia: recipeId=$rid")
         lifecycleScope.launch {
-            val allMedia = withContext(Dispatchers.IO) {
+            val media = withContext(Dispatchers.IO) {
                 try {
                     repository.getAllMedia(rid)
                 } catch (e: Exception) {
@@ -175,19 +177,22 @@ class RecipeDetailActivity : AppCompatActivity() {
                     emptyList()
                 }
             }
-            Logger.log(TAG, "loadMedia: total=${allMedia.size}")
-            populateMediaGrid(rid, allMedia)
+            Logger.log(TAG, "loadMedia: total=${media.size}")
+            populateMediaGrid(rid, media)
         }
     }
 
     private fun populateMediaGrid(rid: String, mediaList: List<RecipeMediaEntity>) {
+        // 🆕 v23.4.9 (08.12.2026): сохраняем полный список для RecipeMediaViewerActivity
+        allMedia = mediaList
+
         binding.mediaGrid.visibility = if (mediaList.isEmpty()) View.GONE else View.VISIBLE
 
         val adapter = mediaAdapter ?: RecipeMediaGridAdapter(
             recipeId = rid,
             onItemClick = { media ->
-                if (media.mediaType == RecipeMediaEntity.TYPE_VIDEO) openVideo(media)
-                else openPhotoFullscreen(media)
+                // 🆕 v23.4.9 (08.12.2026): открываем единый просмотрщик медиа
+                openMediaViewer(media)
             },
             onItemLongClick = { media -> onMediaLongClick(media) }
         ).also {
@@ -199,31 +204,31 @@ class RecipeDetailActivity : AppCompatActivity() {
         adapter.submitList(mediaList)
     }
 
-    private fun openPhotoFullscreen(media: RecipeMediaEntity) {
+    // ============================================================
+    // 🆕 v23.4.9 (08.12.2026): ПОЛНОЭКРАННЫЙ ПРОСМОТР ВСЕХ МЕДИА
+    // ============================================================
+    /**
+     * Открывает RecipeMediaViewerActivity со всеми медиа рецепта (фото + видео
+     * вперемешку, в порядке из БД). Стартовая страница — та, на которую кликнули.
+     * Свайп влево/вright — переключение между элементами.
+     * Для видео — автопереход к следующему элементу по окончании.
+     */
+    private fun openMediaViewer(clickedMedia: RecipeMediaEntity) {
         val rid = recipe?.id ?: return
-        val fileName = media.imageUrl
-        if (fileName.isNullOrBlank()) return
-        val file = ImageUtils.getRecipeMediaFile(this, rid, fileName)
-        if (!file.exists()) return
-        val intent = Intent(this, FullscreenImageActivity::class.java).apply {
-            putExtra(FullscreenImageActivity.EXTRA_IMAGE_PATH, file.absolutePath)
-            putExtra(FullscreenImageActivity.EXTRA_TITLE, recipe?.title ?: "Фото рецепта")
+        if (allMedia.isEmpty()) {
+            Logger.log(TAG, "openMediaViewer: allMedia is empty, skip")
+            return
         }
-        startActivity(intent)
-    }
 
-    private fun openVideo(media: RecipeMediaEntity) {
-        val rid = recipe?.id ?: return
-        val fileName = media.imageUrl
-        if (fileName.isNullOrBlank()) return
-        val file = ImageUtils.getRecipeMediaFile(this, rid, fileName)
-        if (!file.exists()) return
-        val intent = Intent(this, VideoPlayerActivity::class.java).apply {
-            putExtra(VideoPlayerActivity.EXTRA_URL, Uri.fromFile(file).toString())
-            putExtra(VideoPlayerActivity.EXTRA_TITLE, recipe?.title ?: "Видео рецепта")
-            if (!media.mimeType.isNullOrBlank()) {
-                putExtra(VideoPlayerActivity.EXTRA_MIME, media.mimeType)
-            }
+        val mediaIds = ArrayList(allMedia.map { it.id })
+        val startIndex = allMedia.indexOf(clickedMedia).coerceAtLeast(0)
+
+        Logger.log(TAG, "openMediaViewer: recipeId=$rid, mediaCount=${mediaIds.size}, startIndex=$startIndex")
+
+        val intent = Intent(this, RecipeMediaViewerActivity::class.java).apply {
+            putExtra(RecipeMediaViewerActivity.EXTRA_RECIPE_ID, rid)
+            putStringArrayListExtra(RecipeMediaViewerActivity.EXTRA_MEDIA_IDS, mediaIds)
+            putExtra(RecipeMediaViewerActivity.EXTRA_START_INDEX, startIndex)
         }
         startActivity(intent)
     }
@@ -234,6 +239,7 @@ class RecipeDetailActivity : AppCompatActivity() {
             Toast.makeText(this, "Удалять можно только свои файлы", Toast.LENGTH_SHORT).show()
             return
         }
+
         val what = if (media.mediaType == RecipeMediaEntity.TYPE_VIDEO) "видео" else "фото"
         AlertDialog.Builder(this)
             .setTitle("Удалить $what?")
@@ -250,6 +256,7 @@ class RecipeDetailActivity : AppCompatActivity() {
                 try { repository.deleteMedia(media.id, currentUser) } catch (e: Exception) { false }
             }
             if (!okDb) return@launch
+
             withContext(Dispatchers.IO) {
                 RecipeMediaController.deleteMediaFiles(
                     this@RecipeDetailActivity,
@@ -258,6 +265,7 @@ class RecipeDetailActivity : AppCompatActivity() {
                     media.thumbnailUrl
                 )
             }
+
             changed = true
             loadMedia()
         }
@@ -266,13 +274,13 @@ class RecipeDetailActivity : AppCompatActivity() {
     // ============================================================
     // ЗАГРУЗКА РЕЦЕПТА
     // ============================================================
-
     private fun loadRecipe() {
         val id = recipeId ?: return
         lifecycleScope.launch {
             val loaded = withContext(Dispatchers.IO) {
                 try { repository.getRecipeById(id) } catch (e: Exception) { null }
             }
+
             if (loaded == null) {
                 Toast.makeText(this@RecipeDetailActivity, "Рецепт не найден", Toast.LENGTH_SHORT).show()
                 // 🆕 v23.4.9 (28.11.2026): скрываем индикатор свайпа и в этой ветке
@@ -280,9 +288,11 @@ class RecipeDetailActivity : AppCompatActivity() {
                 finishWithResultIfChanged()
                 return@launch
             }
+
             recipe = loaded
             bindRecipe(loaded)
             loadMedia()
+
             // 🆕 v23.4.9 (28.11.2026): скрываем индикатор свайпа после обновления
             binding.swipeRefresh.isRefreshing = false
         }
@@ -314,6 +324,7 @@ class RecipeDetailActivity : AppCompatActivity() {
                 try {
                     var current = r.folderId
                     if (current == null) return@withContext "📂 Корень / Мои рецепты"
+
                     val parts = mutableListOf<String>()
                     while (current != null) {
                         val folder = AppDatabase.getInstance(this@RecipeDetailActivity)
@@ -365,20 +376,25 @@ class RecipeDetailActivity : AppCompatActivity() {
                 try { AppDatabase.getInstance(applicationContext).recipeFolderDao().getAllLive() }
                 catch (e: Exception) { emptyList() }
             }
+
             if (folders.isEmpty()) {
                 Toast.makeText(this@RecipeDetailActivity, "Нет папок", Toast.LENGTH_SHORT).show()
                 return@launch
             }
+
             val ordered = buildFolderHierarchy(folders)
             val labels = ArrayList<String>()
             val ids = ArrayList<String?>()
+
             labels.add("📁 Без папки (корень)")
             ids.add(null)
+
             ordered.forEach { (folder, depth) ->
                 val indent = if (depth > 0) "— ".repeat(depth) else ""
                 labels.add("$indent${folder.name}")
                 ids.add(folder.id)
             }
+
             AlertDialog.Builder(this@RecipeDetailActivity)
                 .setTitle("📁 Переместить в папку")
                 .setItems(labels.toTypedArray()) { _, which ->
@@ -413,6 +429,7 @@ class RecipeDetailActivity : AppCompatActivity() {
     private fun buildFolderHierarchy(all: List<RecipeFolderEntity>): List<Pair<RecipeFolderEntity, Int>> {
         val byParent = all.groupBy { it.parentId }
         val result = ArrayList<Pair<RecipeFolderEntity, Int>>(all.size)
+
         fun walk(parentId: String?, depth: Int) {
             val children = byParent[parentId] ?: return
             children.forEach { folder ->
@@ -420,6 +437,7 @@ class RecipeDetailActivity : AppCompatActivity() {
                 walk(folder.id, depth + 1)
             }
         }
+
         walk(null, 0)
         return result
     }
