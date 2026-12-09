@@ -681,6 +681,18 @@ class SyncViewModel(
     // ============================================================
     // МЕДИА РЕЦЕПТОВ — UPLOAD
     // ============================================================
+
+    /**
+     * 🆕 v24.1.12 (09.12.2026): загрузка медиа рецептов БЕЗ чтения файла в память.
+     *
+     * Раньше здесь был `localFile.readBytes()` → ByteArray → OkHttp.
+     * На видео в сотни мегабайт это давало OutOfMemoryError: Android убивал
+     * процесс мгновенно, без записи в лог (в логе был обрыв сразу после
+     * строки «Recipe media progress: 1/1 …»).
+     *
+     * Теперь в репозиторий передаётся сам File, а он отдаёт
+     * `file.asRequestBody(...)` — тело запроса читается с диска порциями.
+     */
     private suspend fun uploadUnsyncedRecipeMedia() {
         val t0 = System.currentTimeMillis()
 
@@ -747,11 +759,11 @@ class SyncViewModel(
             }
 
             try {
-                val bytes = localFile.readBytes()
+                // 🆕 v24.1.12: передаём File, а не ByteArray — память не растёт.
                 val success = repository.uploadRecipeMedia(
                     recipeId = media.recipeId,
                     fileName = fileName,
-                    bytes = bytes,
+                    file = localFile,
                     mimeType = media.mimeType
                 )
 
@@ -762,11 +774,11 @@ class SyncViewModel(
                     if (!thumbName.isNullOrBlank()) {
                         val thumbFile = ImageUtils.getRecipeThumbFile(appContext, media.recipeId, thumbName)
                         if (thumbFile.exists() && thumbFile.length() > 0L) {
-                            val thumbBytes = thumbFile.readBytes()
+                            // 🆕 v24.1.12: миниатюра тоже потоком с диска.
                             val thumbOk = repository.uploadRecipeMedia(
                                 recipeId = media.recipeId,
                                 fileName = thumbName,
-                                bytes = thumbBytes,
+                                file = thumbFile,
                                 mimeType = "image/jpeg"
                             )
                             Logger.log(
@@ -799,9 +811,7 @@ class SyncViewModel(
                 Logger.log(TAG, "Failed to upload recipe media ${media.id}: ${e.message}")
             }
 
-            // 🆕 v23.4.1: пауза между загрузками — защита от OOM при больших видео.
-            // OkHttp буферизует тело ответа в памяти; без паузы GC не успевает
-            // освободить память после предыдущего файла, и Android убивает процесс.
+            // Пауза между загрузками — снижает нагрузку на сеть и GC.
             delay(100)
         }
 
