@@ -21,7 +21,9 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.RequestBody.Companion.asRequestBody
 import okhttp3.RequestBody.Companion.toRequestBody
+import java.io.File
 import java.net.UnknownHostException
 
 class CatalogRepository(private val db: AppDatabase) {
@@ -1094,10 +1096,23 @@ class CatalogRepository(private val db: AppDatabase) {
     // МЕДИА РЕЦЕПТОВ
     // ============================================================
 
+    /**
+     * 🆕 v24.1.12 (09.12.2026): загрузка медиа рецепта ПОТОКОМ с диска.
+     *
+     * Раньше принимала ByteArray: SyncViewModel читал файл целиком
+     * (`readBytes()`), потом OkHttp держал его в теле запроса — на видео
+     * в сотни мегабайт Android убивал процесс (OOM) без записи в лог.
+     *
+     * Теперь принимаем File и отдаём `file.asRequestBody(...)`:
+     * OkHttp читает файл порциями и сам проставляет Content-Length,
+     * один и тот же путь работает и для WebDAV (ПК), и для Яндекса.
+     *
+     * @param file локальный файл (уже проверен на существование и размер > 0).
+     */
     suspend fun uploadRecipeMedia(
         recipeId: String,
         fileName: String,
-        bytes: ByteArray,
+        file: File,
         mimeType: String? = null
     ): Boolean {
         return withContext(Dispatchers.IO) {
@@ -1106,6 +1121,14 @@ class CatalogRepository(private val db: AppDatabase) {
                     Logger.log(TAG, "uploadRecipeMedia: DNS blocked, skip $recipeId/$fileName")
                     return@withContext false
                 }
+                if (!file.exists() || file.length() == 0L) {
+                    Logger.log(
+                        TAG,
+                        "uploadRecipeMedia: file missing or empty, skip $recipeId/$fileName"
+                    )
+                    return@withContext false
+                }
+
                 val auth = getAuthHeader() ?: return@withContext false
                 val api = YandexDiskApi.getInstance()
                 val folderPath = DiskPaths.recipeMediaFolder(recipeId)
@@ -1115,7 +1138,14 @@ class CatalogRepository(private val db: AppDatabase) {
                 createFolderIfNotExists(folderPath)
 
                 val type = mimeType?.takeIf { it.isNotBlank() } ?: "image/jpeg"
-                val body = bytes.toRequestBody(type.toMediaType())
+                // 🆕 v24.1.12: тело запроса читается с диска, память не растёт.
+                val body = file.asRequestBody(type.toMediaType())
+
+                Logger.log(
+                    TAG,
+                    "uploadRecipeMedia: PUT $recipeId/$fileName " +
+                        "(${file.length() / 1024} КБ, type=$type)"
+                )
 
                 val urlResponse = api.getUploadUrl(auth, path, true)
                 if (!urlResponse.isSuccessful) {
