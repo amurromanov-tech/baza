@@ -263,7 +263,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
         
         try {
-            fixOldImageUrls()
+            
         } catch (e: Exception) {
             Logger.log(TAG, "Error fixing old imageUrls: ${e.message}")
         }
@@ -294,24 +294,30 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
     
     private suspend fun fixOldImageUrls() {
-        val appContext = getApplication<Application>().applicationContext
-        val allItems = db.itemDao().getAllItemsWithImageUrl()
-        var fixedCount = 0
-        for (item in allItems) {
-            val expected = "images/${item.id}.jpg"
-            val current = item.imageUrl ?: continue
-            if (current == expected) continue
-            val localFile = ImageUtils.getLocalImageFile(appContext, item.id)
-            if (localFile != null && localFile.exists()) {
-                db.itemDao().clearImageUrl(item.id)
-                fixedCount++
-                Logger.log(TAG, "Cleared bad imageUrl for item '${item.name}' (was: $current)")
-            } else {
-                Logger.log(TAG, "Item '${item.name}' has bad imageUrl but no local file (was: $current)")
-            }
+    val appContext = getApplication<Application>().applicationContext
+    val allItems = db.itemDao().getAllItemsWithImageUrl()
+    var fixedCount = 0
+    for (item in allItems) {
+        val expected = "images/${item.id}.jpg"
+        val current = item.imageUrl ?: continue
+        if (current == expected) continue
+        val localFile = ImageUtils.getLocalImageFile(appContext, item.id)
+        if (localFile != null && localFile.exists()) {
+            db.itemDao().clearImageUrl(item.id)
+            fixedCount++
+            Logger.log(TAG, "Cleared bad imageUrl for item '${item.name}' (was: $current, local file exists)")
+        } else {
+            // 🆕 v24.1.16 (10.12.2026): FIX бага "битого" imageUrl.
+            // Если imageUrl "битый" (не соответствует формату "images/<id>.jpg")
+            // И локального файла нет — очищаем imageUrl, чтобы не логировать
+            // эту запись при каждом старте приложения.
+            db.itemDao().clearImageUrl(item.id)
+            fixedCount++
+            Logger.log(TAG, "Cleared bad imageUrl for item '${item.name}' (was: $current, no local file)")
         }
-        Logger.log(TAG, "Fixed $fixedCount bad imageUrls")
     }
+    Logger.log(TAG, "Fixed $fixedCount bad imageUrls")
+}
     
     private suspend fun fixOldFolderIconUrls() {
         val appContext = getApplication<Application>().applicationContext
