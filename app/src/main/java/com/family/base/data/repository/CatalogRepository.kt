@@ -25,12 +25,12 @@ import okhttp3.RequestBody.Companion.asRequestBody
 import okhttp3.RequestBody.Companion.toRequestBody
 import java.io.File
 import java.net.UnknownHostException
+import java.util.*
 
 class CatalogRepository(private val db: AppDatabase) {
 
     private val gson = Gson()
     private val TAG = "CatalogRepository"
-
     private val ITEMS_FILENAME = "items.json"
     private val FOLDERS_FILENAME = "folders.json"
     private val HISTORY_FILENAME = "history.json"
@@ -53,7 +53,6 @@ class CatalogRepository(private val db: AppDatabase) {
     // ============================================================
     // ПАПКИ
     // ============================================================
-
     suspend fun getFolders(parentId: String?): List<FolderEntity> {
         return if (parentId == null) {
             db.folderDao().getRootFolders()
@@ -105,10 +104,8 @@ class CatalogRepository(private val db: AppDatabase) {
             Logger.log(TAG, "deleteFolder: already tombstone $folderId")
             return
         }
-
         val now = System.currentTimeMillis()
         db.folderDao().markFolderDeleted(folderId, now, deletedBy)
-
         val updated = db.folderDao().getFolderById(folderId) ?: return
         OutboxLogger.folderChanged(
             db = db,
@@ -152,7 +149,6 @@ class CatalogRepository(private val db: AppDatabase) {
     // ============================================================
     // ПРЕДМЕТЫ
     // ============================================================
-
     suspend fun getItems(parentId: String?): List<ItemEntity> =
         db.itemDao().getItemsByParent(parentId).filter { it.parentItemId == null }
 
@@ -182,10 +178,8 @@ class CatalogRepository(private val db: AppDatabase) {
             Logger.log(TAG, "deleteItem: already tombstone $itemId")
             return
         }
-
         val now = System.currentTimeMillis()
         db.itemDao().markItemDeleted(itemId, now, deletedBy)
-
         val updated = db.itemDao().getItemById(itemId) ?: return
         OutboxLogger.itemChanged(
             db = db,
@@ -218,10 +212,8 @@ class CatalogRepository(private val db: AppDatabase) {
                 Logger.log(TAG, "detachAllChildren: parent not found $itemId")
                 return@withContext 0
             }
-
             val newParentId = parent.parentId
             val now = System.currentTimeMillis()
-
             val folderChildren = db.folderDao().getFoldersByParentItem(itemId)
             for (folder in folderChildren) {
                 val updated = folder.copy(
@@ -231,7 +223,6 @@ class CatalogRepository(private val db: AppDatabase) {
                 )
                 db.folderDao().updateFolder(updated)
             }
-
             val itemChildren = db.itemDao().getItemsByParentItemRaw(itemId)
             for (item in itemChildren) {
                 val updated = item.copy(
@@ -242,7 +233,6 @@ class CatalogRepository(private val db: AppDatabase) {
                 updated.computeExpiryFields()
                 db.itemDao().updateItem(updated)
             }
-
             val total = folderChildren.size + itemChildren.size
             Logger.log(
                 TAG,
@@ -270,7 +260,6 @@ class CatalogRepository(private val db: AppDatabase) {
     // ============================================================
     // ИСТОРИЯ
     // ============================================================
-
     suspend fun addHistory(entry: HistoryEntry) = db.historyDao().insertEntry(entry)
 
     suspend fun getHistoryForItem(itemId: String): List<HistoryEntry> =
@@ -279,7 +268,6 @@ class CatalogRepository(private val db: AppDatabase) {
     // ============================================================
     // НАСТРОЙКИ
     // ============================================================
-
     suspend fun getSettings(): SettingsEntity {
         return db.settingsDao().getSettings() ?: SettingsEntity()
     }
@@ -291,7 +279,6 @@ class CatalogRepository(private val db: AppDatabase) {
     // ============================================================
     // ВСПОМОГАТЕЛЬНЫЕ МЕТОДЫ
     // ============================================================
-
     private fun getAccessToken(): String? {
         return try {
             val context = BaseApplication.getAppContext()
@@ -321,7 +308,6 @@ class CatalogRepository(private val db: AppDatabase) {
     // ============================================================
     // ЗАПИСЬ НА ДИСК
     // ============================================================
-
     private suspend fun createFolderIfNotExists(folderPath: String) {
         if (isDnsBlocked()) {
             Logger.log(TAG, "createFolderIfNotExists: DNS blocked, skipping $folderPath")
@@ -333,7 +319,6 @@ class CatalogRepository(private val db: AppDatabase) {
             return
         }
         val api = YandexDiskApi.getInstance()
-
         val rootPath = DiskPaths.ROOT
         try {
             val rootCheck = api.getDiskResources(auth, rootPath)
@@ -356,7 +341,6 @@ class CatalogRepository(private val db: AppDatabase) {
             }
             Logger.log(TAG, "Error ensuring root folder: ${e.message}")
         }
-
         try {
             val checkResponse = api.getDiskResources(auth, folderPath)
             if (checkResponse.isSuccessful) {
@@ -404,11 +388,9 @@ class CatalogRepository(private val db: AppDatabase) {
             Logger.log(TAG, "uploadJsonWithToken: DNS blocked, skipping $fileName")
             return false
         }
-
         var attempts = 0
         while (attempts < maxRetries) {
             attempts++
-
             val auth = getAuthHeader()
             if (auth == null) {
                 Logger.log(TAG, "No auth header, cannot upload: $fileName")
@@ -416,16 +398,12 @@ class CatalogRepository(private val db: AppDatabase) {
             }
             val api = YandexDiskApi.getInstance()
             val path = DiskPaths.dataFile(fileName)
-
             createFolderIfNotExists(DiskPaths.DATA)
-
             deleteFileOnDisk(path)
             delay(500)
-
             try {
                 val body = json.toRequestBody("application/json".toMediaType())
                 val urlResponse = api.getUploadUrl(auth, path, true)
-
                 if (!urlResponse.isSuccessful) {
                     if (urlResponse.code() == 409 && attempts < maxRetries) {
                         delay(1000L * attempts)
@@ -434,13 +412,11 @@ class CatalogRepository(private val db: AppDatabase) {
                     Logger.log(TAG, "Failed to get upload URL for $fileName: code=${urlResponse.code()}")
                     return false
                 }
-
                 val href = urlResponse.body()?.href
                 if (href == null) {
                     Logger.log(TAG, "Href is null for: $path")
                     return false
                 }
-
                 val uploadResponse = api.uploadFileToUrl(href, body)
                 if (uploadResponse.isSuccessful) {
                     Logger.log(TAG, "Uploaded successfully: $fileName")
@@ -483,14 +459,11 @@ class CatalogRepository(private val db: AppDatabase) {
         }
         val api = YandexDiskApi.getInstance()
         val path = DiskPaths.LAST_MODIFIED
-
         createFolderIfNotExists(DiskPaths.ROOT)
-
         return try {
             val timestamp = System.currentTimeMillis()
             val json = "{\"timestamp\": $timestamp}"
             val body = json.toRequestBody("application/json".toMediaType())
-
             val urlResponse = api.getUploadUrl(auth, path, true)
             if (!urlResponse.isSuccessful) {
                 Logger.log(TAG, "Failed to get upload URL for last_modified: code=${urlResponse.code()}")
@@ -526,13 +499,6 @@ class CatalogRepository(private val db: AppDatabase) {
     // неполные данные на Диске. Вызывается из SyncViewModel,
     // когда diskItems < localItems.
     // ============================================================
-
-    /**
-     * Залить локальные items.json / folders.json / history.json / tasks.json
-     * на Диск и обновить last_modified.
-     *
-     * Возвращает true, если хотя бы items.json и folders.json залились.
-     */
     suspend fun uploadDataToDisk(
         items: List<ItemEntity>,
         folders: List<FolderEntity>,
@@ -544,29 +510,24 @@ class CatalogRepository(private val db: AppDatabase) {
                 Logger.log(TAG, "uploadDataToDisk: DNS blocked, skipping")
                 return@withContext false
             }
-
             val foldersJson = gson.toJson(folders)
             val itemsJson = gson.toJson(items)
             val historyJson = gson.toJson(history)
             val tasksJson = gson.toJson(tasks)
-
             Logger.log(
                 TAG,
                 "uploadDataToDisk: folders=${folders.size}, items=${items.size}, " +
                     "history=${history.size}, tasks=${tasks.size}"
             )
-
             val foldersOk = uploadJsonWithToken(FOLDERS_FILENAME, foldersJson)
             val itemsOk = uploadJsonWithToken(ITEMS_FILENAME, itemsJson)
             val historyOk = uploadJsonWithToken(HISTORY_FILENAME, historyJson)
             val tasksOk = uploadJsonWithToken(TASKS_FILENAME, tasksJson)
-
             Logger.log(
                 TAG,
                 "uploadDataToDisk: foldersOk=$foldersOk, itemsOk=$itemsOk, " +
                     "historyOk=$historyOk, tasksOk=$tasksOk"
             )
-
             if (foldersOk || itemsOk) {
                 updateLastModifiedWithToken()
                 return@withContext true
@@ -586,7 +547,6 @@ class CatalogRepository(private val db: AppDatabase) {
     // ============================================================
     // ПОЛЬЗОВАТЕЛИ
     // ============================================================
-
     suspend fun downloadUsersJson(): UsersFile? {
         return withContext(Dispatchers.IO) {
             try {
@@ -594,17 +554,13 @@ class CatalogRepository(private val db: AppDatabase) {
                 val auth = getAuthHeader() ?: return@withContext null
                 val api = YandexDiskApi.getInstance()
                 val path = DiskPaths.USERS_JSON
-
                 val urlResponse = api.getDiskDownloadUrl(auth, path)
                 if (!urlResponse.isSuccessful) return@withContext null
-
                 val href = urlResponse.body()?.href ?: return@withContext null
                 val downloadResponse = api.downloadFile(href)
                 if (!downloadResponse.isSuccessful) return@withContext null
-
                 val json = downloadResponse.body()?.string()
                 if (json.isNullOrEmpty()) return@withContext null
-
                 val usersFile = gson.fromJson(json, UsersFile::class.java)
                 Logger.log(TAG, "downloadUsersJson: loaded ${usersFile?.users?.size ?: 0} users")
                 return@withContext usersFile
@@ -654,7 +610,6 @@ class CatalogRepository(private val db: AppDatabase) {
     // ============================================================
     // ФОТО ПАПОК
     // ============================================================
-
     suspend fun uploadFolderImage(folderId: String, imageBytes: ByteArray): Boolean {
         return withContext(Dispatchers.IO) {
             try {
@@ -662,9 +617,7 @@ class CatalogRepository(private val db: AppDatabase) {
                 val auth = getAuthHeader() ?: return@withContext false
                 val api = YandexDiskApi.getInstance()
                 val path = DiskPaths.folderImage(folderId)
-
                 createFolderIfNotExists(DiskPaths.IMAGES)
-
                 val body = imageBytes.toRequestBody("image/jpeg".toMediaType())
                 val urlResponse = api.getUploadUrl(auth, path, true)
                 if (!urlResponse.isSuccessful) {
@@ -704,7 +657,6 @@ class CatalogRepository(private val db: AppDatabase) {
                 val auth = getAuthHeader() ?: return@withContext null
                 val api = YandexDiskApi.getInstance()
                 val path = DiskPaths.folderImage(folderId)
-
                 val urlResponse = api.getDiskDownloadUrl(auth, path)
                 if (urlResponse.isSuccessful) {
                     val href = urlResponse.body()?.href
@@ -731,7 +683,6 @@ class CatalogRepository(private val db: AppDatabase) {
     // ============================================================
     // ЧТЕНИЕ С ДИСКА
     // ============================================================
-
     suspend fun getDiskLastModified(): Long? {
         if (isDnsBlocked()) {
             Logger.log(TAG, "getDiskLastModified: DNS blocked")
@@ -744,37 +695,31 @@ class CatalogRepository(private val db: AppDatabase) {
         }
         val api = YandexDiskApi.getInstance()
         val path = DiskPaths.LAST_MODIFIED
-
         val result = NetworkCallExecutor.runHttpSafely<Long>(
             label = "getDiskLastModified",
             treat404AsSuccess = true
         ) {
             val urlResponse = api.getDiskDownloadUrl(auth, path)
             val urlCode = urlResponse.code()
-
             if (urlCode == 404) {
                 return@runHttpSafely NetworkCallExecutor.HttpOutcome(null, 404)
             }
             if (!urlResponse.isSuccessful) {
                 return@runHttpSafely NetworkCallExecutor.HttpOutcome(null, urlCode)
             }
-
             val href = urlResponse.body()?.href
             if (href == null) {
                 return@runHttpSafely NetworkCallExecutor.HttpOutcome(null, 500)
             }
-
             val downloadResponse = api.downloadFile(href)
             val dlCode = downloadResponse.code()
             if (!downloadResponse.isSuccessful) {
                 return@runHttpSafely NetworkCallExecutor.HttpOutcome(null, dlCode)
             }
-
             val json = downloadResponse.body()?.string()
             if (json.isNullOrEmpty()) {
                 return@runHttpSafely NetworkCallExecutor.HttpOutcome(0L, 200)
             }
-
             val jsonObject = gson.fromJson(json, Map::class.java)
             val raw = jsonObject["timestamp"]
             val timestamp: Long? = when (raw) {
@@ -790,7 +735,6 @@ class CatalogRepository(private val db: AppDatabase) {
                 NetworkCallExecutor.HttpOutcome(0L, 200)
             }
         }
-
         return result.fold(
             onSuccess = { value -> value ?: 0L },
             onFailure = { err ->
@@ -839,19 +783,14 @@ class CatalogRepository(private val db: AppDatabase) {
                     )
                 }
                 val api = YandexDiskApi.getInstance()
-
                 val foldersResult = downloadJsonFileSafe<FolderEntity>(api, auth, DiskPaths.dataFile(FOLDERS_FILENAME))
                 Logger.log(TAG, "Downloaded ${foldersResult.data.size} folders (error=${foldersResult.error})")
-
                 val itemsResult = downloadJsonFileSafe<ItemEntity>(api, auth, DiskPaths.dataFile(ITEMS_FILENAME))
                 Logger.log(TAG, "Downloaded ${itemsResult.data.size} items (error=${itemsResult.error})")
-
                 val historyResult = downloadJsonFileSafe<HistoryEntry>(api, auth, DiskPaths.dataFile(HISTORY_FILENAME))
                 Logger.log(TAG, "Downloaded ${historyResult.data.size} history entries (error=${historyResult.error})")
-
                 val tasksResult = downloadJsonFileSafe<TaskEntity>(api, auth, DiskPaths.dataFile(TASKS_FILENAME))
                 Logger.log(TAG, "Downloaded ${tasksResult.data.size} tasks (error=${tasksResult.error})")
-
                 DownloadResult(
                     folders = foldersResult.data,
                     items = itemsResult.data,
@@ -889,7 +828,6 @@ class CatalogRepository(private val db: AppDatabase) {
     private suspend fun <T> downloadJsonFileSafe(api: YandexDiskApi, auth: String, path: String): JsonDownloadResult<T> {
         return try {
             if (isDnsBlocked()) return JsonDownloadResult(emptyList(), true)
-
             val urlResponse = api.getDiskDownloadUrl(auth, path)
             if (!urlResponse.isSuccessful) {
                 val isError = urlResponse.code() != 404
@@ -898,10 +836,8 @@ class CatalogRepository(private val db: AppDatabase) {
             val href = urlResponse.body()?.href ?: return JsonDownloadResult(emptyList(), true)
             val downloadResponse = api.downloadFile(href)
             if (!downloadResponse.isSuccessful) return JsonDownloadResult(emptyList(), true)
-
             val json = downloadResponse.body()?.string()
             if (json.isNullOrEmpty()) return JsonDownloadResult(emptyList(), false)
-
             val type = when {
                 path.contains("folders") -> object : TypeToken<List<FolderEntity>>() {}.type
                 path.contains("history") -> object : TypeToken<List<HistoryEntry>>() {}.type
@@ -923,7 +859,6 @@ class CatalogRepository(private val db: AppDatabase) {
     // ============================================================
     // ФОТО ПРЕДМЕТОВ
     // ============================================================
-
     suspend fun itemImageExistsOnDisk(itemId: String): Boolean? {
         return withContext(Dispatchers.IO) {
             try {
@@ -977,9 +912,7 @@ class CatalogRepository(private val db: AppDatabase) {
                 val auth = getAuthHeader() ?: return@withContext false
                 val api = YandexDiskApi.getInstance()
                 val path = DiskPaths.itemImage(itemId)
-
                 createFolderIfNotExists(DiskPaths.IMAGES)
-
                 val body = imageBytes.toRequestBody("image/jpeg".toMediaType())
                 val urlResponse = api.getUploadUrl(auth, path, true)
                 if (!urlResponse.isSuccessful) {
@@ -1019,7 +952,6 @@ class CatalogRepository(private val db: AppDatabase) {
                 val auth = getAuthHeader() ?: return@withContext null
                 val api = YandexDiskApi.getInstance()
                 val path = DiskPaths.itemImage(itemId)
-
                 val urlResponse = api.getDiskDownloadUrl(auth, path)
                 if (urlResponse.isSuccessful) {
                     val href = urlResponse.body()?.href
@@ -1057,7 +989,6 @@ class CatalogRepository(private val db: AppDatabase) {
                 }
                 val api = YandexDiskApi.getInstance()
                 val path = DiskPaths.itemImage(itemId)
-
                 val urlResponse = api.getDiskDownloadUrl(auth, path)
                 if (!urlResponse.isSuccessful) {
                     Logger.log(TAG, "downloadItemImageBytes: no file on disk for $itemId (code=${urlResponse.code()})")
@@ -1095,20 +1026,6 @@ class CatalogRepository(private val db: AppDatabase) {
     // ============================================================
     // МЕДИА РЕЦЕПТОВ
     // ============================================================
-
-    /**
-     * 🆕 v24.1.12 (09.12.2026): загрузка медиа рецепта ПОТОКОМ с диска.
-     *
-     * Раньше принимала ByteArray: SyncViewModel читал файл целиком
-     * (`readBytes()`), потом OkHttp держал его в теле запроса — на видео
-     * в сотни мегабайт Android убивал процесс (OOM) без записи в лог.
-     *
-     * Теперь принимаем File и отдаём `file.asRequestBody(...)`:
-     * OkHttp читает файл порциями и сам проставляет Content-Length,
-     * один и тот же путь работает и для WebDAV (ПК), и для Яндекса.
-     *
-     * @param file локальный файл (уже проверен на существование и размер > 0).
-     */
     suspend fun uploadRecipeMedia(
         recipeId: String,
         fileName: String,
@@ -1128,25 +1045,19 @@ class CatalogRepository(private val db: AppDatabase) {
                     )
                     return@withContext false
                 }
-
                 val auth = getAuthHeader() ?: return@withContext false
                 val api = YandexDiskApi.getInstance()
                 val folderPath = DiskPaths.recipeMediaFolder(recipeId)
                 val path = DiskPaths.recipeMediaFile(recipeId, fileName)
-
                 createFolderIfNotExists(DiskPaths.RECIPE_MEDIA)
                 createFolderIfNotExists(folderPath)
-
                 val type = mimeType?.takeIf { it.isNotBlank() } ?: "image/jpeg"
-                // 🆕 v24.1.12: тело запроса читается с диска, память не растёт.
                 val body = file.asRequestBody(type.toMediaType())
-
                 Logger.log(
                     TAG,
                     "uploadRecipeMedia: PUT $recipeId/$fileName " +
                         "(${file.length() / 1024} КБ, type=$type)"
                 )
-
                 val urlResponse = api.getUploadUrl(auth, path, true)
                 if (!urlResponse.isSuccessful) {
                     Logger.log(TAG, "uploadRecipeMedia: failed to get upload URL for $path: code=${urlResponse.code()}")
@@ -1162,7 +1073,6 @@ class CatalogRepository(private val db: AppDatabase) {
                     Logger.log(TAG, "uploadRecipeMedia: upload failed for $path: code=${uploadResponse.code()}")
                     return@withContext false
                 }
-
                 val mediaId = fileName.substringBeforeLast('.', fileName)
                 val media = db.recipeMediaDao().getMediaById(mediaId)
                 if (media != null) {
@@ -1206,7 +1116,6 @@ class CatalogRepository(private val db: AppDatabase) {
                 }
                 val api = YandexDiskApi.getInstance()
                 val path = DiskPaths.recipeMediaFile(recipeId, fileName)
-
                 val urlResponse = api.getDiskDownloadUrl(auth, path)
                 if (!urlResponse.isSuccessful) {
                     Logger.log(
@@ -1247,6 +1156,84 @@ class CatalogRepository(private val db: AppDatabase) {
         }
     }
 
+    // ============================================================
+    // 🆕 v24.2.6 (10.12.2026): ПОТОКОВОЕ СКАЧИВАНИЕ МЕДИА РЕЦЕПТОВ
+    // ============================================================
+    /**
+     * 🆕 v24.2.6 (10.12.2026): потоковое скачивание медиа рецепта в файл.
+     *
+     * Раньше использовался downloadRecipeMediaBytes, который читал ВЕСЬ файл
+     * в ByteArray в памяти. Для видео 130 МБ это приводило к OutOfMemoryError
+     * на устройствах с ограниченной памятью (падение приложения).
+     *
+     * Теперь поток с сервера пишется напрямую в файл через copyTo с буфером 8 КБ.
+     * Память не растёт, можно скачивать файлы любого размера.
+     *
+     * @return true — файл успешно скачан, false — файл не найден (404) или ошибка.
+     */
+    suspend fun downloadRecipeMediaToFile(
+        recipeId: String,
+        fileName: String,
+        targetFile: File
+    ): Boolean = withContext(Dispatchers.IO) {
+        try {
+            if (isDnsBlocked()) {
+                Logger.log(TAG, "downloadRecipeMediaToFile: DNS blocked, skip $recipeId/$fileName")
+                return@withContext false
+            }
+            val auth = getAuthHeader()
+            if (auth == null) {
+                Logger.log(TAG, "downloadRecipeMediaToFile: no auth, skip $recipeId/$fileName")
+                return@withContext false
+            }
+            val api = YandexDiskApi.getInstance()
+            val path = DiskPaths.recipeMediaFile(recipeId, fileName)
+            val urlResponse = api.getDiskDownloadUrl(auth, path)
+            if (!urlResponse.isSuccessful) {
+                Logger.log(
+                    TAG,
+                    "downloadRecipeMediaToFile: no file on disk for $recipeId/$fileName (code=${urlResponse.code()})"
+                )
+                return@withContext false
+            }
+            val href = urlResponse.body()?.href
+            if (href == null) {
+                Logger.log(TAG, "downloadRecipeMediaToFile: href null for $recipeId/$fileName")
+                return@withContext false
+            }
+            val downloadResponse = api.downloadFile(href)
+            if (!downloadResponse.isSuccessful) {
+                Logger.log(
+                    TAG,
+                    "downloadRecipeMediaToFile: download failed for $recipeId/$fileName (code=${downloadResponse.code()})"
+                )
+                return@withContext false
+            }
+            val source = downloadResponse.body()?.byteStream()
+            if (source == null) {
+                Logger.log(TAG, "downloadRecipeMediaToFile: empty stream for $recipeId/$fileName")
+                return@withContext false
+            }
+            // 🆕 v24.2.6: потоковая запись в файл (буфер 8 КБ)
+            source.use { input ->
+                targetFile.outputStream().use { output ->
+                    input.copyTo(output, bufferSize = 8192)
+                }
+            }
+            val fileSize = targetFile.length()
+            Logger.log(TAG, "downloadRecipeMediaToFile: OK $recipeId/$fileName (${fileSize / 1024} КБ)")
+            return@withContext true
+        } catch (e: Exception) {
+            if (isDnsError(e)) {
+                noteDnsFailure()
+                Logger.log(TAG, "downloadRecipeMediaToFile: DNS failure for $recipeId/$fileName: ${e.message}")
+                return@withContext false
+            }
+            Logger.log(TAG, "downloadRecipeMediaToFile error for $recipeId/$fileName: ${e.message}", e)
+            return@withContext false
+        }
+    }
+
     suspend fun recipeMediaExistsOnDisk(recipeId: String, fileName: String): Boolean? {
         return withContext(Dispatchers.IO) {
             try {
@@ -1273,7 +1260,6 @@ class CatalogRepository(private val db: AppDatabase) {
     // ============================================================
     // ВОССТАНОВЛЕНИЕ (RESTORE)
     // ============================================================
-
     suspend fun downloadRestoreFile(fileName: String): String? {
         return withContext(Dispatchers.IO) {
             try {
@@ -1288,7 +1274,6 @@ class CatalogRepository(private val db: AppDatabase) {
                 }
                 val api = YandexDiskApi.getInstance()
                 val path = DiskPaths.restoreFile(fileName)
-
                 val urlResponse = api.getDiskDownloadUrl(auth, path)
                 if (!urlResponse.isSuccessful) {
                     Logger.log(TAG, "downloadRestoreFile: no file on disk $fileName (code=${urlResponse.code()})")
@@ -1337,9 +1322,7 @@ class CatalogRepository(private val db: AppDatabase) {
                 }
                 val api = YandexDiskApi.getInstance()
                 val path = DiskPaths.restoreFile(fileName)
-
                 createFolderIfNotExists(DiskPaths.RESTORE)
-
                 val body = json.toRequestBody("application/json".toMediaType())
                 val urlResponse = api.getUploadUrl(auth, path, true)
                 if (!urlResponse.isSuccessful) {
@@ -1374,7 +1357,6 @@ class CatalogRepository(private val db: AppDatabase) {
     // ============================================================
     // ЛОГИ
     // ============================================================
-
     suspend fun uploadLogToDisk(fileName: String, bytes: ByteArray): Boolean {
         return withContext(Dispatchers.IO) {
             try {
@@ -1389,9 +1371,7 @@ class CatalogRepository(private val db: AppDatabase) {
                 }
                 val api = YandexDiskApi.getInstance()
                 val path = DiskPaths.logFile(fileName)
-
                 createFolderIfNotExists(DiskPaths.LOGS)
-
                 val body = bytes.toRequestBody("text/plain".toMediaType())
                 val urlResponse = api.getUploadUrl(auth, path, true)
                 if (!urlResponse.isSuccessful) {
