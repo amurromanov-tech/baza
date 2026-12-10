@@ -18,32 +18,55 @@ import com.google.gson.JsonSyntaxException
  * Применяет входящий пакет changelog к локальной БД.
  *
  * 🆕 v21.1.0 (Шаг 1.6-5): рецепты и медиа рецептов.
- *  - applyRecipeEntry: INSERT/UPDATE/tombstone для recipes.
- *  - applyRecipeMediaEntry: INSERT/UPDATE/tombstone для recipe_media.
- *  - Защита от воскрешения: локальный tombstone с updatedAt >= remote
- *    не перезаписывается живой remote-записью.
- *  - При применении принудительно syncStatus = "synced" (иначе ping-pong).
- *  - Tombstone с Диска = уже разошёлся → deleteConfirmed = true.
+ * applyRecipeEntry: INSERT/UPDATE/tombstone для recipes.
+ * applyRecipeMediaEntry: INSERT/UPDATE/tombstone для recipe_media.
+ * Защита от воскрешения: локальный tombstone с updatedAt >= remote
+ * не перезаписывается живой remote-записью.
+ * При применении принудительно syncStatus = "synced" (иначе ping-pong).
+ * Tombstone с Диска = уже разошёлся → deleteConfirmed = true.
  *
  * 🆕 v21.1.0+ (Шаг 1.7-5): папки рецептов.
- *  - applyRecipeFolderEntry: INSERT/UPDATE/tombstone для recipe_folders.
- *  - Логика идентична applyFolderEntry, но без isSystem (у папок рецептов
- *    системных нет — только пользовательские).
- *  - Защита от воскрешения по updatedAt (как у папок каталога).
+ * applyRecipeFolderEntry: INSERT/UPDATE/tombstone для recipe_folders.
+ * Логика идентична applyFolderEntry, но без isSystem (у папок рецептов
+ * системных нет — только пользовательские).
+ * Защита от воскрешения по updatedAt (как у папок каталога).
+ *
+ * 🆕 v24.1.16 (10.12.2026): разделение на каталог и рецепты.
+ * Добавлены методы:
+ *   - applyCatalogBatch(batch) — применяет только item/folder/task/history
+ *   - applyRecipeBatch(batch) — применяет только recipe/recipe_media/recipe_folder
+ * Старый метод apply(batch) остаётся как обёртка (вызывает оба новых метода)
+ * для обратной совместимости со старым SyncManager.
  *
  * Правила (общие):
- *  1. Свои пакеты не применяем — только processed_changelogs.
- *  2. Конфликты по updatedAt / updatedDate.
- *  3. ACTION_DELETE (старый формат) → tombstone локально, не hard-delete.
- *  4. History — append-only.
+ * - Свои пакеты не применяем — только processed_changelogs.
+ * - Конфликты по updatedAt / updatedDate.
+ * - ACTION_DELETE (старый формат) → tombstone локально, не hard-delete.
+ * - History — append-only.
  */
 class ChangelogParser(
     private val db: AppDatabase,
     private val deviceId: String
 ) {
-
     private val gson = Gson()
     private val TAG = "ChangelogParser"
+
+    companion object {
+        /** 🆕 v24.1.16 (10.12.2026): типы сущностей каталога. */
+        val CATALOG_TYPES: Set<String> = setOf(
+            OutboxEntity.ENTITY_ITEM,
+            OutboxEntity.ENTITY_FOLDER,
+            OutboxEntity.ENTITY_TASK,
+            OutboxEntity.ENTITY_HISTORY
+        )
+
+        /** 🆕 v24.1.16 (10.12.2026): типы сущностей рецептов. */
+        val RECIPE_TYPES: Set<String> = setOf(
+            OutboxEntity.ENTITY_RECIPE,
+            OutboxEntity.ENTITY_RECIPE_MEDIA,
+            OutboxEntity.ENTITY_RECIPE_FOLDER
+        )
+    }
 
     data class ApplyResult(
         val batchId: String,
@@ -56,14 +79,48 @@ class ChangelogParser(
     )
 
     // ============================================================
-    // ПУБЛИЧНЫЙ ВХОД
+    // 🆕 v24.1.16 (10.12.2026): ПУБЛИЧНЫЕ МЕТОДЫ ДЛЯ РАЗДЕЛЬНОГО ПРИМЕНЕНИЯ
     // ============================================================
 
-    suspend fun apply(batch: ChangelogBatch): ApplyResult {
-        val isOwn = batch.deviceId == deviceId
+    /**
+     * 🆕 v24.1.16 (10.12.2026): применить батч каталога.
+     * Обрабатывает только item/folder/task/history.
+     * Используется CatalogSyncManager.
+     */
+    suspend fun applyCatalogBatch(batch: ChangelogBatch): ApplyResult {
+        return applyBatchFiltered(batch, CATALOG_TYPES, "CATALOG")
+    }
 
+    /**
+     * 🆕 v24.1.16 (10.12.2026): применить батч рецептов.
+     * Обрабатывает только recipe/recipe_media/recipe_folder.
+     * Используется RecipeSyncManager.
+     */
+    suspend fun applyRecipeBatch(batch: ChangelogBatch): ApplyResult {
+        return applyBatchFiltered(batch, RECIPE_TYPES, "RECIPE")
+    }
+
+    /**
+     * 🆕 v24.1.16 (10.12.2026): внутренний метод для применения батча
+     * с фильтрацией по типам сущностей.
+     *
+     * Логика:
+     * 1. Если batch свой (от этого устройства) — пропускаем, только processed_changelogs.
+     * 2. Фильтруем entries по allowedTypes.
+     * 3. Применяем каждую запись через applyEntry.
+     * 4. Фиксируем в processed_changelogs.
+     */
+    private suspend fun applyBatchFiltered(
+        batch: ChangelogBatch,
+        allowedTypes: Set<String>,
+        logPrefix: String
+    ): ApplyResult {
+        val isOwn = batch.deviceId == deviceId
         if (isOwn) {
-            Logger.log(TAG, "apply: OWN batch ${batch.batchId}, marking processed, skipping entries")
+            Logger.log(
+                TAG,
+                "[$logPrefix] apply: OWN batch ${batch.batchId}, marking processed, skipping entries"
+            )
             markProcessed(batch, appliedCount = 0, isOwn = true)
             return ApplyResult(
                 batchId = batch.batchId,
@@ -76,30 +133,45 @@ class ChangelogParser(
             )
         }
 
-        Logger.log(TAG, "apply: batch ${batch.batchId} from device ${batch.deviceId}, entries=${batch.entries.size}")
+        // Фильтруем записи по разрешённым типам
+        val filteredEntries = batch.entries.filter { it.entityType in allowedTypes }
+        val skippedByFilter = batch.entries.size - filteredEntries.size
+
+        Logger.log(
+            TAG,
+            "[$logPrefix] apply: batch ${batch.batchId} from device ${batch.deviceId}, " +
+                "entries=${batch.entries.size}, filtered=${filteredEntries.size}, " +
+                "skippedByFilter=$skippedByFilter"
+        )
 
         var applied = 0
-        var skipped = 0
+        var skipped = skippedByFilter
         var errors = 0
 
-        for (entry in batch.entries) {
+        for (entry in filteredEntries) {
             try {
                 val didApply = applyEntry(entry)
                 if (didApply) applied++ else skipped++
             } catch (e: JsonSyntaxException) {
                 errors++
-                Logger.log(TAG, "apply: JSON parse error for entry type=${entry.entityType} id=${entry.entityId}: ${e.message}")
+                Logger.log(
+                    TAG,
+                    "[$logPrefix] apply: JSON parse error for entry type=${entry.entityType} id=${entry.entityId}: ${e.message}"
+                )
             } catch (e: Exception) {
                 errors++
-                Logger.log(TAG, "apply: error applying entry type=${entry.entityType} id=${entry.entityId}: ${e.message}", e)
+                Logger.log(
+                    TAG,
+                    "[$logPrefix] apply: error applying entry type=${entry.entityType} id=${entry.entityId}: ${e.message}",
+                    e
+                )
             }
         }
 
         markProcessed(batch, appliedCount = applied, isOwn = false)
-
         Logger.log(
             TAG,
-            "apply: batch ${batch.batchId} DONE — applied=$applied, skipped=$skipped, errors=$errors"
+            "[$logPrefix] apply: batch ${batch.batchId} DONE — applied=$applied, skipped=$skipped, errors=$errors"
         )
 
         return ApplyResult(
@@ -110,6 +182,32 @@ class ChangelogParser(
             errorsCount = errors,
             isOwn = false,
             success = true
+        )
+    }
+
+    // ============================================================
+    // СТАРЫЙ МЕТОД (ОБЁРТКА ДЛЯ ОБРАТНОЙ СОВМЕСТИМОСТИ)
+    // ============================================================
+
+    /**
+     * Применить весь батч (каталог + рецепты).
+     * 🆕 v24.1.16 (10.12.2026): теперь вызывает applyCatalogBatch + applyRecipeBatch.
+     * Оставлен для обратной совместимости со старым SyncManager.
+     * После удаления SyncManager этот метод можно удалить.
+     */
+    suspend fun apply(batch: ChangelogBatch): ApplyResult {
+        val catalogResult = applyCatalogBatch(batch)
+        val recipeResult = applyRecipeBatch(batch)
+
+        // Объединяем результаты
+        return ApplyResult(
+            batchId = batch.batchId,
+            totalEntries = batch.entries.size,
+            appliedCount = catalogResult.appliedCount + recipeResult.appliedCount,
+            skippedCount = catalogResult.skippedCount + recipeResult.skippedCount,
+            errorsCount = catalogResult.errorsCount + recipeResult.errorsCount,
+            isOwn = catalogResult.isOwn || recipeResult.isOwn,
+            success = catalogResult.success && recipeResult.success
         )
     }
 
@@ -451,14 +549,13 @@ class ChangelogParser(
 
     /**
      * Применить входящее изменение рецепта.
-     *
      * Логика идентична item/folder:
-     *  - ACTION_DELETE (старый формат) → tombstone локально;
-     *  - парсим payload в RecipeEntity;
-     *  - tombstone → deleteConfirmed = true;
-     *  - INSERT если локально нет;
-     *  - защита от воскрешения (локальный tombstone новее);
-     *  - UPDATE если remote.updatedAt > local.updatedAt.
+     * ACTION_DELETE (старый формат) → tombstone локально;
+     * парсим payload в RecipeEntity;
+     * tombstone → deleteConfirmed = true;
+     * INSERT если локально нет;
+     * защита от воскрешения (локальный tombstone новее);
+     * UPDATE если remote.updatedAt > local.updatedAt.
      *
      * ⚠️ RecipeEntity.source ("ai"/"user") и createdBy приходят из payload
      * как есть — не переписываем их. Если на другом устройстве рецепт
@@ -571,14 +668,13 @@ class ChangelogParser(
 
     /**
      * Применить входящее изменение медиа рецепта.
-     *
      * Логика идентична recipe:
-     *  - ACTION_DELETE → tombstone локально;
-     *  - парсим payload в RecipeMediaEntity;
-     *  - tombstone → deleteConfirmed = true;
-     *  - INSERT если локально нет;
-     *  - защита от воскрешения;
-     *  - UPDATE если remote.createdAt > local.createdAt.
+     * ACTION_DELETE → tombstone локально;
+     * парсим payload в RecipeMediaEntity;
+     * tombstone → deleteConfirmed = true;
+     * INSERT если локально нет;
+     * защита от воскрешения;
+     * UPDATE если remote.createdAt > local.createdAt.
      *
      * ⚠️ imageSynced: если с Диска пришло imageSynced = true — значит,
      * файл уже залит (с другого устройства). Ставим как есть, чтобы
@@ -678,18 +774,17 @@ class ChangelogParser(
 
     /**
      * Применить входящее изменение папки рецептов.
-     *
      * Логика идентична applyFolderEntry, но:
-     *  - у папок рецептов НЕТ isSystem (только пользовательские);
-     *  - нет iconUrl/iconThumbnailUrl/parentItemId/path;
-     *  - есть parentId (вложенность) — приходит из payload как есть.
+     * у папок рецептов НЕТ isSystem (только пользовательские);
+     * нет iconUrl/iconThumbnailUrl/parentItemId/path;
+     * есть parentId (вложенность) — приходит из payload как есть.
      *
-     *  - ACTION_DELETE (старый формат) → tombstone локально;
-     *  - парсим payload в RecipeFolderEntity;
-     *  - tombstone → deleteConfirmed = true;
-     *  - INSERT если локально нет;
-     *  - защита от воскрешения (локальный tombstone новее);
-     *  - UPDATE если remote.updatedAt > local.updatedAt.
+     * ACTION_DELETE (старый формат) → tombstone локально;
+     * парсим payload в RecipeFolderEntity;
+     * tombstone → deleteConfirmed = true;
+     * INSERT если локально нет;
+     * защита от воскрешения (локальный tombstone новее);
+     * UPDATE если remote.updatedAt > local.updatedAt.
      *
      * ⚠️ parentId: если папка приехала с parentId, указывающим на ещё
      * не приехавшую папку, — она будет висеть «в воздухе» (не видна
