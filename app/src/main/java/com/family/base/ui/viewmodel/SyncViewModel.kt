@@ -12,8 +12,9 @@ import com.family.base.data.local.entity.RecipeEntity
 import com.family.base.data.local.entity.RecipeMediaEntity
 import com.family.base.data.local.entity.TaskEntity
 import com.family.base.data.repository.CatalogRepository
+import com.family.base.data.sync.CatalogSyncManager
 import com.family.base.data.sync.ChangelogParser
-import com.family.base.data.sync.SyncManager
+import com.family.base.data.sync.RecipeSyncManager
 import com.family.base.data.sync.SyncManagerApi
 import com.family.base.ui.SyncStatus
 import com.family.base.util.ImageUtils
@@ -31,6 +32,22 @@ import okhttp3.Request
 import java.io.File
 import java.util.concurrent.TimeUnit
 
+/**
+ * 🆕 v24.1.16 (10.12.2026): разделение синхронизации на два независимых модуля.
+ *
+ * Старый SyncManager (монолит) заменён на:
+ *   - CatalogSyncManager — синк каталога (items, folders, tasks, history)
+ *   - RecipeSyncManager  — синк рецептов (recipes, recipe_media, recipe_folders)
+ *
+ * Порядок синка: сначала каталог, потом рецепты.
+ * Если синк рецептов упадёт — каталог уже синхронизирован, продолжаем.
+ * Retry: 3 попытки с backoff 1с, 2с, 4с.
+ * Логи: [CATALOG_SYNC] и [RECIPE_SYNC] — раздельные.
+ *
+ * Всё остальное (mergeData, uploadDataToDisk, syncImages, uploadUnsynced*,
+ * checkWebDavAvailability, ensureValidToken, cleanupRecipeTombstonesLocal) —
+ * без изменений.
+ */
 class SyncViewModel(
     private val db: AppDatabase,
     private val repository: CatalogRepository,
@@ -41,20 +58,23 @@ class SyncViewModel(
     private val onSyncProgressChanged: (SyncProgress?) -> Unit,
     private val onSyncResultMessage: (String) -> Unit
 ) {
-
     private val TAG = "SyncViewModel"
-
     private fun appContext(): Context = appContextProvider()
 
     // ============================================================
-    // CHANGELOG
+    // 🆕 v24.1.16 (10.12.2026): РАЗДЕЛЁННЫЕ МЕНЕДЖЕРЫ СИНКА
     // ============================================================
     private val syncManagerApi = SyncManagerApi()
     private val changelogParser by lazy {
         ChangelogParser(db, com.family.base.data.local.DeviceIdProvider.get(appContext()))
     }
-    private val syncManager by lazy {
-        SyncManager(db, changelogParser, syncManagerApi)
+    /** 🆕 v24.1.16: менеджер синка КАТАЛОГА (items/folders/tasks/history). */
+    private val catalogSyncManager by lazy {
+        CatalogSyncManager(db, changelogParser, syncManagerApi)
+    }
+    /** 🆕 v24.1.16: менеджер синка РЕЦЕПТОВ (recipes/recipe_media/recipe_folders). */
+    private val recipeSyncManager by lazy {
+        RecipeSyncManager(db, changelogParser, syncManagerApi)
     }
 
     // ============================================================
@@ -67,7 +87,6 @@ class SyncViewModel(
 
     // ============================================================
     // 🆕 v23.4.1: КЛИЕНТ ДЛЯ ДИАГНОСТИКИ WEBDAV
-    // Короткий таймаут (5 сек) — чтобы не вешать синк на недоступный ПК.
     // ============================================================
     private val diagnosticClient: OkHttpClient by lazy {
         OkHttpClient.Builder()
@@ -76,6 +95,35 @@ class SyncViewModel(
             .callTimeout(5L, TimeUnit.SECONDS)
             .retryOnConnectionFailure(false)
             .build()
+    }
+
+    // ============================================================
+    // 🆕 v24.1.16 (10.12.2026): RETRY С BACKOFF
+    // ============================================================
+    /**
+     * Выполняет блок кода с retry: 3 попытки, backoff 1с, 2с, 4с.
+     * Если все попытки упали — пробрасывает последнее исключение.
+     */
+    private suspend fun <T> retryWithBackoff(
+        maxAttempts: Int = 3,
+        label: String,
+        block: suspend () -> T
+    ): T {
+        var lastException: Exception? = null
+        for (attempt in 1..maxAttempts) {
+            try {
+                return block()
+            } catch (e: Exception) {
+                lastException = e
+                Logger.log(TAG, "$label: attempt $attempt/$maxAttempts failed: ${e.message}")
+                if (attempt < maxAttempts) {
+                    // backoff: 1с, 2с, 4с
+                    val delayMs = (1000L * (1 shl (attempt - 1)))
+                    delay(delayMs)
+                }
+            }
+        }
+        throw lastException ?: IllegalStateException("$label: all attempts failed")
     }
 
     // ============================================================
@@ -101,14 +149,11 @@ class SyncViewModel(
                 Logger.log(TAG, "syncWithDisk: already running, skipping")
                 return@launch
             }
-
             val startedAt = System.currentTimeMillis()
             var uploadedCount = 0
             var downloadedCount = 0
-
             try {
                 onSyncProgressChanged(SyncProgress(SyncPhase.SENDING, 0, 1, "Проверка авторизации…"))
-
                 val token = tokenStorage.getAccessToken()
                 if (token.isNullOrEmpty()) {
                     Logger.log(TAG, "syncWithDisk: no token, skipping sync")
@@ -116,7 +161,6 @@ class SyncViewModel(
                     onSyncProgressChanged(null)
                     return@launch
                 }
-
                 if (!isInternetAvailable()) {
                     Logger.log(TAG, "syncWithDisk: no internet, skipping sync")
                     onSyncStatusChanged(SyncStatus.OFFLINE)
@@ -124,11 +168,8 @@ class SyncViewModel(
                     onSyncProgressChanged(null)
                     return@launch
                 }
-
                 // ============================================================
                 // 🆕 v23.4.1: ДИАГНОСТИКА ДОСТУПНОСТИ ПК (WebDAV)
-                // Если USE_LOCAL_WEBDAV_SYNC=true и ПК недоступен —
-                // прерываем синк с понятным сообщением (Snackbar).
                 // ============================================================
                 if (Config.USE_LOCAL_WEBDAV_SYNC && !checkWebDavAvailability()) {
                     Logger.log(TAG, "syncWithDisk: WebDAV (ПК) unavailable, aborting sync")
@@ -144,16 +185,13 @@ class SyncViewModel(
                     onSyncProgressChanged(null)
                     return@launch
                 }
-
                 if (!ensureValidToken()) {
                     onSyncStatusChanged(SyncStatus.OFFLINE)
                     notifySyncResult("Не удалось авторизоваться")
                     onSyncProgressChanged(null)
                     return@launch
                 }
-
                 onSyncStatusChanged(SyncStatus.SYNCING)
-
                 val tMetrics = System.currentTimeMillis()
                 val localItemsCount = withContext(Dispatchers.IO) { db.itemDao().getAllItemsRaw().size }
                 val localFoldersCount = withContext(Dispatchers.IO) { db.folderDao().getAllFolders().size }
@@ -161,11 +199,9 @@ class SyncViewModel(
                 val localLastModified = withContext(Dispatchers.IO) { syncInfoDao.getLastModified() }
                 val diskLastModified: Long? = withContext(Dispatchers.IO) { repository.getDiskLastModified() }
                 Logger.log(TAG, "TIMING: collect metrics took ${System.currentTimeMillis() - tMetrics}ms")
-
                 val isFirstLaunch = (localItemsCount == 0 && localFoldersCount == 0)
                 val currentUser = tokenStorage.getCurrentUser()
                 val isMaster = AppUser.canDelete(currentUser)
-
                 Logger.log(
                     TAG,
                     "syncWithDisk: local items=$localItemsCount, folders=$localFoldersCount, " +
@@ -173,7 +209,6 @@ class SyncViewModel(
                         "diskModified=${diskLastModified ?: "null (network error)"}, " +
                         "isFirstLaunch=$isFirstLaunch, user=$currentUser, isMaster=$isMaster"
                 )
-
                 if (isFirstLaunch) {
                     Logger.log(TAG, "syncWithDisk: FIRST LAUNCH — download only (no upload)")
                     onSyncProgressChanged(
@@ -195,38 +230,61 @@ class SyncViewModel(
                         downloadResult.items.size +
                         downloadResult.history.size +
                         downloadResult.tasks.size
-
                     val tPhotoBlock = System.currentTimeMillis()
                     syncImages()
                     syncFolderImages()
                     syncRecipeMedia()
                     Logger.log(TAG, "TIMING: photo block (first launch) took ${System.currentTimeMillis() - tPhotoBlock}ms")
-
                     if (diskLastModified != null && diskLastModified > 0L) {
                         withContext(Dispatchers.IO) { syncInfoDao.setLastModified(diskLastModified) }
+                    }
+                    // ============================================================
+                    // 🆕 v24.1.16 (10.12.2026): РАЗДЕЛЬНЫЙ СИНК ЧЕРЕЗ ДВА МЕНЕДЖЕРА
+                    // Сначала каталог, потом рецепты. Если один упадёт — другой продолжит.
+                    // ============================================================
+                    try {
+                        onSyncProgressChanged(
+                            SyncProgress(SyncPhase.SENDING, 0, 1, "[CATALOG_SYNC] Синхронизация каталога…")
+                        )
+                        val catalogResult = retryWithBackoff(label = "[CATALOG_SYNC]") {
+                            catalogSyncManager.syncCatalog()
+                        }
+                        Logger.log(
+                            TAG,
+                            "[CATALOG_SYNC] DONE — pushed=${catalogResult.pushedBatches}/${catalogResult.pushedEntries}, " +
+                                "pulled=${catalogResult.pulledBatches} applied=${catalogResult.pulledEntriesApplied} " +
+                                "skipped=${catalogResult.pulledEntriesSkipped} errors=${catalogResult.pulledErrors}"
+                        )
+                        uploadedCount += catalogResult.pushedEntries
+                        downloadedCount += catalogResult.pulledEntriesApplied
+                    } catch (e: Exception) {
+                        Logger.log(TAG, "[CATALOG_SYNC] FAILED after retries: ${e.message}", e)
+                        notifySyncResult("❌ Синк каталога не удался: ${e.message}")
                     }
 
                     try {
                         onSyncProgressChanged(
-                            SyncProgress(SyncPhase.SENDING, 0, 1, "Синхронизация изменений (changelog)…")
+                            SyncProgress(SyncPhase.SENDING, 0, 1, "[RECIPE_SYNC] Синхронизация рецептов…")
                         )
-                        val changelogResult = syncManager.syncChangelogs()
+                        val recipeResult = retryWithBackoff(label = "[RECIPE_SYNC]") {
+                            recipeSyncManager.syncRecipes()
+                        }
                         Logger.log(
                             TAG,
-                            "syncWithDisk: changelog (first launch) DONE — pushed=${changelogResult.pushedBatches}/${changelogResult.pushedEntries}, " +
-                                "pulled=${changelogResult.pulledBatches} applied=${changelogResult.pulledEntriesApplied} " +
-                                "skipped=${changelogResult.pulledEntriesSkipped} errors=${changelogResult.pulledErrors}"
+                            "[RECIPE_SYNC] DONE — pushed=${recipeResult.pushedBatches}/${recipeResult.pushedEntries}, " +
+                                "pulled=${recipeResult.pulledBatches} applied=${recipeResult.pulledEntriesApplied} " +
+                                "skipped=${recipeResult.pulledEntriesSkipped} errors=${recipeResult.pulledErrors}"
                         )
-                        uploadedCount += changelogResult.pushedEntries
-                        downloadedCount += changelogResult.pulledEntriesApplied
+                        uploadedCount += recipeResult.pushedEntries
+                        downloadedCount += recipeResult.pulledEntriesApplied
                     } catch (e: Exception) {
-                        Logger.log(TAG, "syncWithDisk: changelog (first launch) error: ${e.message}", e)
+                        Logger.log(TAG, "[RECIPE_SYNC] FAILED after retries: ${e.message}", e)
+                        notifySyncResult("❌ Синк рецептов не удался: ${e.message}")
                     }
 
                     finalizeSync(uploadedCount, downloadedCount, startedAt, localItemsCount, localFoldersCount)
                     return@launch
                 }
-
                 if (outboxPendingCount > 0) {
                     Logger.log(TAG, "syncWithDisk: outboxPending=$outboxPendingCount → changelog push")
                     onSyncProgressChanged(
@@ -240,12 +298,10 @@ class SyncViewModel(
                 } else {
                     Logger.log(TAG, "syncWithDisk: outboxPending=0 → ничего не менялось локально")
                 }
-
                 onSyncProgressChanged(SyncProgress(SyncPhase.DOWNLOADING, 0, 1, "Проверка данных на Диске…"))
                 val tDownload = System.currentTimeMillis()
                 val downloadResult = repository.downloadDataFromDisk()
                 Logger.log(TAG, "TIMING: downloadDataFromDisk took ${System.currentTimeMillis() - tDownload}ms")
-
                 val shouldDownload = (diskLastModified != null) && (diskLastModified > localLastModified)
                 val diskHasLessItems = downloadResult.items.size < localItemsCount
                 val diskHasLessFolders = downloadResult.folders.size < localFoldersCount
@@ -253,7 +309,6 @@ class SyncViewModel(
                 val diskHasMoreFolders = downloadResult.folders.size > localFoldersCount
                 val forceMerge = diskHasMoreItems || diskHasMoreFolders
                 val isMasterNeedsUpload = isMaster && (diskHasLessItems || diskHasLessFolders) && outboxPendingCount == 0
-
                 Logger.log(
                     TAG,
                     "syncWithDisk: shouldDownload=$shouldDownload, forceMerge=$forceMerge, " +
@@ -261,7 +316,6 @@ class SyncViewModel(
                         "diskItems=${downloadResult.items.size} vs localItems=$localItemsCount, " +
                         "diskFolders=${downloadResult.folders.size} vs localFolders=$localFoldersCount"
                 )
-
                 if (isMasterNeedsUpload) {
                     Logger.log(
                         TAG,
@@ -313,7 +367,6 @@ class SyncViewModel(
                         downloadResult.items.size +
                         downloadResult.history.size +
                         downloadResult.tasks.size
-
                     if (diskLastModified != null && diskLastModified > 0L) {
                         withContext(Dispatchers.IO) { syncInfoDao.setLastModified(diskLastModified) }
                     }
@@ -324,54 +377,72 @@ class SyncViewModel(
                         Logger.log(TAG, "syncWithDisk: disk not modified since last sync → SKIP download")
                     }
                 }
-
                 val tPhotoBlock = System.currentTimeMillis()
-
                 val tUploadImages = System.currentTimeMillis()
                 uploadUnsyncedImages()
                 Logger.log(TAG, "TIMING: uploadUnsyncedImages took ${System.currentTimeMillis() - tUploadImages}ms")
-
                 val tUploadFolderImages = System.currentTimeMillis()
                 uploadUnsyncedFolderImages()
                 Logger.log(TAG, "TIMING: uploadUnsyncedFolderImages took ${System.currentTimeMillis() - tUploadFolderImages}ms")
-
                 val tUploadRecipeMedia = System.currentTimeMillis()
                 uploadUnsyncedRecipeMedia()
                 Logger.log(TAG, "TIMING: uploadUnsyncedRecipeMedia took ${System.currentTimeMillis() - tUploadRecipeMedia}ms")
-
                 val tSyncImages = System.currentTimeMillis()
                 syncImages()
                 Logger.log(TAG, "TIMING: syncImages took ${System.currentTimeMillis() - tSyncImages}ms")
-
                 val tSyncFolderImages = System.currentTimeMillis()
                 syncFolderImages()
                 Logger.log(TAG, "TIMING: syncFolderImages took ${System.currentTimeMillis() - tSyncFolderImages}ms")
-
                 val tSyncRecipeMedia = System.currentTimeMillis()
                 syncRecipeMedia()
                 Logger.log(TAG, "TIMING: syncRecipeMedia took ${System.currentTimeMillis() - tSyncRecipeMedia}ms")
-
                 Logger.log(TAG, "TIMING: photo block total took ${System.currentTimeMillis() - tPhotoBlock}ms")
+
+                // ============================================================
+                // 🆕 v24.1.16 (10.12.2026): РАЗДЕЛЬНЫЙ СИНК ЧЕРЕЗ ДВА МЕНЕДЖЕРА
+                // Сначала каталог, потом рецепты. Если один упадёт — другой продолжит.
+                // ============================================================
+                try {
+                    onSyncProgressChanged(
+                        SyncProgress(SyncPhase.SENDING, 0, 1, "[CATALOG_SYNC] Синхронизация каталога…")
+                    )
+                    val catalogResult = retryWithBackoff(label = "[CATALOG_SYNC]") {
+                        catalogSyncManager.syncCatalog()
+                    }
+                    Logger.log(
+                        TAG,
+                        "[CATALOG_SYNC] DONE — pushed=${catalogResult.pushedBatches}/${catalogResult.pushedEntries}, " +
+                            "pulled=${catalogResult.pulledBatches} applied=${catalogResult.pulledEntriesApplied} " +
+                            "skipped=${catalogResult.pulledEntriesSkipped} errors=${catalogResult.pulledErrors}"
+                    )
+                    uploadedCount += catalogResult.pushedEntries
+                    downloadedCount += catalogResult.pulledEntriesApplied
+                } catch (e: Exception) {
+                    Logger.log(TAG, "[CATALOG_SYNC] FAILED after retries: ${e.message}", e)
+                    notifySyncResult("❌ Синк каталога не удался: ${e.message}")
+                }
 
                 try {
                     onSyncProgressChanged(
-                        SyncProgress(SyncPhase.SENDING, 0, 1, "Синхронизация изменений (changelog)…")
+                        SyncProgress(SyncPhase.SENDING, 0, 1, "[RECIPE_SYNC] Синхронизация рецептов…")
                     )
-                    val changelogResult = syncManager.syncChangelogs()
+                    val recipeResult = retryWithBackoff(label = "[RECIPE_SYNC]") {
+                        recipeSyncManager.syncRecipes()
+                    }
                     Logger.log(
                         TAG,
-                        "syncWithDisk: changelog DONE — pushed=${changelogResult.pushedBatches}/${changelogResult.pushedEntries}, " +
-                            "pulled=${changelogResult.pulledBatches} applied=${changelogResult.pulledEntriesApplied} " +
-                            "skipped=${changelogResult.pulledEntriesSkipped} errors=${changelogResult.pulledErrors}"
+                        "[RECIPE_SYNC] DONE — pushed=${recipeResult.pushedBatches}/${recipeResult.pushedEntries}, " +
+                            "pulled=${recipeResult.pulledBatches} applied=${recipeResult.pulledEntriesApplied} " +
+                            "skipped=${recipeResult.pulledEntriesSkipped} errors=${recipeResult.pulledErrors}"
                     )
-                    uploadedCount += changelogResult.pushedEntries
-                    downloadedCount += changelogResult.pulledEntriesApplied
+                    uploadedCount += recipeResult.pushedEntries
+                    downloadedCount += recipeResult.pulledEntriesApplied
                 } catch (e: Exception) {
-                    Logger.log(TAG, "syncWithDisk: changelog error: ${e.message}", e)
+                    Logger.log(TAG, "[RECIPE_SYNC] FAILED after retries: ${e.message}", e)
+                    notifySyncResult("❌ Синк рецептов не удался: ${e.message}")
                 }
 
                 finalizeSync(uploadedCount, downloadedCount, startedAt, localItemsCount, localFoldersCount)
-
             } catch (e: Exception) {
                 Logger.log(TAG, "Error in syncWithDisk: ${e.message}", e)
                 if (forceSyncRequested) {
@@ -395,17 +466,14 @@ class SyncViewModel(
         val tPendingCount = System.currentTimeMillis()
         val pendingCount = db.outboxDao().getPendingCount()
         Logger.log(TAG, "TIMING: finalizeSync getPendingCount took ${System.currentTimeMillis() - tPendingCount}ms")
-
         val unsyncedMediaCount = withContext(Dispatchers.IO) {
             db.recipeMediaDao().getAllRaw().count { !it.imageSynced && !it.isDeleted }
         }
-
         if (pendingCount > 0 || unsyncedMediaCount > 0) {
             onSyncStatusChanged(SyncStatus.PENDING)
         } else {
             onSyncStatusChanged(SyncStatus.SYNCED)
         }
-
         onSyncProgressChanged(
             SyncProgress(
                 SyncPhase.DONE,
@@ -414,7 +482,6 @@ class SyncViewModel(
                 "Готово: отправлено $uploadedCount, получено $downloadedCount"
             )
         )
-
         val elapsed = System.currentTimeMillis() - startedAt
         Logger.log(
             TAG,
@@ -422,7 +489,6 @@ class SyncViewModel(
                 "pending=$pendingCount, unsyncedMedia=$unsyncedMediaCount, " +
                 "localItems=$localItemsCount, localFolders=$localFoldersCount"
         )
-
         if (forceSyncRequested) {
             val msg = buildString {
                 append("✅ Синхронизация завершена\n")
@@ -447,13 +513,6 @@ class SyncViewModel(
     // ============================================================
     // 🆕 v23.4.1: ДИАГНОСТИКА ДОСТУПНОСТИ ПК (WebDAV)
     // ============================================================
-    /**
-     * Быстрая проверка доступности локального WebDAV-сервера (Rclone на ПК).
-     * Делает HEAD-запрос к корню /BAZA/ с таймаутом 5 секунд.
-     *
-     * @return true — ПК доступен и отвечает; false — недоступен (выключен,
-     *         Rclone не запущен, ZeroTier не работает, оператор блокирует).
-     */
     private suspend fun checkWebDavAvailability(): Boolean = withContext(Dispatchers.IO) {
         val url = "${Config.LOCAL_WEBDAV_URL}${Config.SHARED_FOLDER_NAME}/"
         Logger.log(TAG, "checkWebDavAvailability: HEAD $url")
@@ -462,8 +521,6 @@ class SyncViewModel(
             val response = diagnosticClient.newCall(request).execute()
             val code = response.code
             response.close()
-            // 200/207/401/403/405 = сервер работает (401 = неверный пароль,
-            // но это проблема не доступности, а конфигурации — тоже считаем доступным)
             val available = code == 200 || code == 207 || code == 401 || code == 403 || code == 405
             Logger.log(TAG, "checkWebDavAvailability: code=$code, available=$available")
             available
@@ -564,7 +621,6 @@ class SyncViewModel(
                 Logger.log(TAG, "Failed to upload image ${item.id}: ${e.message}")
             }
 
-            // 🆕 v23.4.1: пауза между загрузками — защита от OOM при большом количестве файлов
             delay(100)
         }
 
@@ -665,14 +721,12 @@ class SyncViewModel(
                 Logger.log(TAG, "Failed to upload folder image ${folder.id}: ${e.message}")
             }
 
-            // 🆕 v23.4.1: пауза между загрузками — защита от OOM
             delay(100)
         }
 
         val elapsed = System.currentTimeMillis() - t0
         Logger.log(
-            TAG,
-            "Folder icons upload: uploaded=$uploadedCount, skipped=$skippedCount, " +
+            TAG, "Folder icons upload: uploaded=$uploadedCount, skipped=$skippedCount, " +
                 "failed=$failedCount, total=$total, elapsed=${elapsed}ms"
         )
         Logger.log(TAG, "TIMING: uploadUnsyncedFolderImages took ${System.currentTimeMillis() - t0}ms")
@@ -681,18 +735,6 @@ class SyncViewModel(
     // ============================================================
     // МЕДИА РЕЦЕПТОВ — UPLOAD
     // ============================================================
-
-    /**
-     * 🆕 v24.1.12 (09.12.2026): загрузка медиа рецептов БЕЗ чтения файла в память.
-     *
-     * Раньше здесь был `localFile.readBytes()` → ByteArray → OkHttp.
-     * На видео в сотни мегабайт это давало OutOfMemoryError: Android убивал
-     * процесс мгновенно, без записи в лог (в логе был обрыв сразу после
-     * строки «Recipe media progress: 1/1 …»).
-     *
-     * Теперь в репозиторий передаётся сам File, а он отдаёт
-     * `file.asRequestBody(...)` — тело запроса читается с диска порциями.
-     */
     private suspend fun uploadUnsyncedRecipeMedia() {
         val t0 = System.currentTimeMillis()
 
@@ -759,7 +801,6 @@ class SyncViewModel(
             }
 
             try {
-                // 🆕 v24.1.12: передаём File, а не ByteArray — память не растёт.
                 val success = repository.uploadRecipeMedia(
                     recipeId = media.recipeId,
                     fileName = fileName,
@@ -774,7 +815,6 @@ class SyncViewModel(
                     if (!thumbName.isNullOrBlank()) {
                         val thumbFile = ImageUtils.getRecipeThumbFile(appContext, media.recipeId, thumbName)
                         if (thumbFile.exists() && thumbFile.length() > 0L) {
-                            // 🆕 v24.1.12: миниатюра тоже потоком с диска.
                             val thumbOk = repository.uploadRecipeMedia(
                                 recipeId = media.recipeId,
                                 fileName = thumbName,
@@ -811,7 +851,6 @@ class SyncViewModel(
                 Logger.log(TAG, "Failed to upload recipe media ${media.id}: ${e.message}")
             }
 
-            // Пауза между загрузками — снижает нагрузку на сеть и GC.
             delay(100)
         }
 
@@ -1093,9 +1132,6 @@ class SyncViewModel(
             val localLastModified = syncInfoDao.getLastModified()
             val diskIsNewer = diskLastModified > localLastModified && diskLastModified > 0L
 
-            // ============================================================
-            // 🛡️ ЗАЩИТА ОТ НЕПОЛНЫХ ДАННЫХ (инцидент 16.10.2026)
-            // ============================================================
             val foldersAreMissing = diskFolders.isEmpty() && localFoldersCount > 0
             if (foldersAreMissing) {
                 Logger.log(
