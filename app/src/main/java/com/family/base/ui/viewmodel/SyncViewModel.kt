@@ -1022,21 +1022,32 @@ class SyncViewModel(
                     return@forEachIndexed
                 }
 
-                val bytes = repository.downloadRecipeMediaBytes(media.recipeId, fileName)
-                if (bytes == null) {
-                    notFoundOnDisk++
-                    if (media.imageSynced) {
-                        val updated = media.copy(imageSynced = false)
-                        withContext(Dispatchers.IO) { db.recipeMediaDao().updateMedia(updated) }
-                        Logger.log(TAG, "syncRecipeMedia: reset imageSynced=false for ${media.id} (404)")
-                    }
-                    return@forEachIndexed
-                }
-
                 val localFile = File(dir, fileName)
-                localFile.outputStream().use { it.write(bytes) }
+                
+                // 🆕 v24.2.6 (10.12.2026): потоковое скачивание в файл (без загрузки в память)
+                // Решает OutOfMemoryError для больших видео (130+ МБ).
+                val success = repository.downloadRecipeMediaToFile(media.recipeId, fileName, localFile)
+                
+                if (!success) {
+                    // Проверяем, это 404 (файл не найден) или ошибка сети
+                    val existsOnDisk = repository.recipeMediaExistsOnDisk(media.recipeId, fileName)
+                    if (existsOnDisk == false) {
+                        notFoundOnDisk++
+                        if (media.imageSynced) {
+                            val updated = media.copy(imageSynced = false)
+                            withContext(Dispatchers.IO) { db.recipeMediaDao().updateMedia(updated) }
+                            Logger.log(TAG, "syncRecipeMedia: reset imageSynced=false for ${media.id} (404)")
+                        }
+                        return@forEachIndexed
+                    } else {
+                        failedCount++
+                        return@forEachIndexed
+                    }
+                }
+                
                 downloadedCount++
-                Logger.log(TAG, "syncRecipeMedia: OK ${media.recipeId}/$fileName (${bytes.size} bytes)")
+                val fileSize = localFile.length()
+                Logger.log(TAG, "syncRecipeMedia: OK ${media.recipeId}/$fileName (${fileSize / 1024} КБ)")
 
                 if (!media.imageSynced) {
                     val updated = media.copy(imageSynced = true)
@@ -1047,9 +1058,8 @@ class SyncViewModel(
                 if (!thumbName.isNullOrBlank()) {
                     val thumbFile = ImageUtils.getRecipeThumbFile(appContext, media.recipeId, thumbName)
                     if (!thumbFile.exists() || thumbFile.length() == 0L) {
-                        val thumbBytes = repository.downloadRecipeMediaBytes(media.recipeId, thumbName)
-                        if (thumbBytes != null) {
-                            thumbFile.outputStream().use { it.write(thumbBytes) }
+                        val thumbSuccess = repository.downloadRecipeMediaToFile(media.recipeId, thumbName, thumbFile)
+                        if (thumbSuccess) {
                             Logger.log(TAG, "syncRecipeMedia: thumb OK ${media.recipeId}/$thumbName")
                         }
                     }
