@@ -25,7 +25,6 @@ import okhttp3.RequestBody.Companion.asRequestBody
 import okhttp3.RequestBody.Companion.toRequestBody
 import java.io.File
 import java.net.UnknownHostException
-import java.util.*
 
 class CatalogRepository(private val db: AppDatabase) {
 
@@ -499,6 +498,12 @@ class CatalogRepository(private val db: AppDatabase) {
     // неполные данные на Диске. Вызывается из SyncViewModel,
     // когда diskItems < localItems.
     // ============================================================
+    /**
+     * Залить локальные items.json / folders.json / history.json / tasks.json
+     * на Диск и обновить last_modified.
+     *
+     * Возвращает true, если хотя бы items.json и folders.json залились.
+     */
     suspend fun uploadDataToDisk(
         items: List<ItemEntity>,
         folders: List<FolderEntity>,
@@ -1026,6 +1031,19 @@ class CatalogRepository(private val db: AppDatabase) {
     // ============================================================
     // МЕДИА РЕЦЕПТОВ
     // ============================================================
+    /**
+     * 🆕 v24.1.12 (09.12.2026): загрузка медиа рецепта ПОТОКОМ с диска.
+     *
+     * Раньше принимала ByteArray: SyncViewModel читал файл целиком
+     * (`readBytes()`), потом OkHttp держал его в теле запроса — на видео
+     * в сотни мегабайт Android убивал процесс (OOM) без записи в лог.
+     *
+     * Теперь принимаем File и отдаём `file.asRequestBody(...)`:
+     * OkHttp читает файл порциями и сам проставляет Content-Length,
+     * один и тот же путь работает и для WebDAV (ПК), и для Яндекса.
+     *
+     * @param file локальный файл (уже проверен на существование и размер > 0).
+     */
     suspend fun uploadRecipeMedia(
         recipeId: String,
         fileName: String,
@@ -1052,6 +1070,7 @@ class CatalogRepository(private val db: AppDatabase) {
                 createFolderIfNotExists(DiskPaths.RECIPE_MEDIA)
                 createFolderIfNotExists(folderPath)
                 val type = mimeType?.takeIf { it.isNotBlank() } ?: "image/jpeg"
+                // 🆕 v24.1.12: тело запроса читается с диска, память не растёт.
                 val body = file.asRequestBody(type.toMediaType())
                 Logger.log(
                     TAG,
@@ -1102,6 +1121,14 @@ class CatalogRepository(private val db: AppDatabase) {
         }
     }
 
+    /**
+     * ⚠️ СТАРЫЙ МЕТОД — читает ВЕСЬ файл в ByteArray в памяти.
+     * Используется только для загрузки фото шаблона в AddItemActivity
+     * (там файлы маленькие, до 1-2 МБ).
+     *
+     * Для скачивания медиа рецептов (особенно видео 100+ МБ) используйте
+     * новый метод downloadRecipeMediaToFile — он потоковый и не вызывает OOM.
+     */
     suspend fun downloadRecipeMediaBytes(recipeId: String, fileName: String): ByteArray? {
         return withContext(Dispatchers.IO) {
             try {
