@@ -12,8 +12,8 @@ android {
         applicationId = "com.family.base"
         minSdk = 24
         targetSdk = 34
-        versionCode = 340
-        versionName = "24.2.8"
+        versionCode = 341
+        versionName = "24.2.9"
 
         manifestPlaceholders["appAuthRedirectScheme"] = "com.family.base"
 
@@ -132,6 +132,11 @@ dependencies {
     // ===== ВИДЕО (ExoPlayer / Media3) =====
     implementation("androidx.media3:media3-exoplayer:1.2.1")
     implementation("androidx.media3:media3-ui:1.2.1")
+
+    // ===== 🆕 v24.2.9: WebDAV-СЕРВЕР НА ТЕЛЕФОНЕ =====
+    // Расшаривает /Pictures на ПК через ZeroTier (rclone mount).
+    // ~100 КБ, чистый Java, без нативных библиотек.
+    implementation("org.nanohttpd:nanohttpd:2.3.1")
 
     // ===== TEST =====
     testImplementation("junit:junit:4.13.2")
