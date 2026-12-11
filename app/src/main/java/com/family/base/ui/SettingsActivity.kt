@@ -7,8 +7,10 @@ import androidx.appcompat.app.AppCompatActivity
 import com.family.base.BaseApplication
 import com.family.base.data.TokenStorage
 import com.family.base.databinding.ActivitySettingsBinding
+import com.family.base.server.GalleryWebDavServer
 import com.family.base.ui.viewmodel.MainViewModel
 import com.family.base.util.Logger
+import fi.iki.elonen.NanoHTTPD
 
 /**
  * 🆕 v21.0.1 (UI fix): блок «⚠️ Внимание» с кнопками полного бэкапа
@@ -21,6 +23,11 @@ import com.family.base.util.Logger
  *  Здесь остались только базовые разделы: синхронизация, ссылка,
  *  статистика, резервное копирование (переход), диагностика,
  *  настройки приложения, о программе.
+ *
+ * 🆕 v24.2.9 (09.12.2026): ВРЕМЕННЫЙ ЗАПУСК WebDAV-сервера галереи.
+ *  Пока нет ни сервиса, ни тумблера — сервер поднимается при открытии
+ *  этого экрана и останавливается при закрытии. Нужно только для проверки
+ *  с ПК (rclone). На следующем шаге переедет в foreground-сервис.
  */
 class SettingsActivity : AppCompatActivity() {
 
@@ -28,6 +35,9 @@ class SettingsActivity : AppCompatActivity() {
     private lateinit var tokenStorage: TokenStorage
     private lateinit var viewModel: MainViewModel
     private val TAG = "SettingsActivity"
+
+    /** 🆕 v24.2.9: временный экземпляр сервера галереи (шаг проверки). */
+    private var galleryServer: GalleryWebDavServer? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -54,7 +64,62 @@ class SettingsActivity : AppCompatActivity() {
         observeSyncResult()
         setupListeners()
 
+        // 🆕 v24.2.9: ВРЕМЕННО (до появления сервиса и тумблера).
+        startGalleryServerForTest()
+
         Logger.log(TAG, "=== SettingsActivity onCreate FINISHED ===")
+    }
+
+    // ============================================================
+    // 🆕 v24.2.9: ВРЕМЕННЫЙ ЗАПУСК СЕРВЕРА ГАЛЕРЕИ
+    // ============================================================
+
+    private fun startGalleryServerForTest() {
+        try {
+            if (galleryServer != null) {
+                Logger.log(TAG, "gallery server: уже запущен, пропускаем")
+                return
+            }
+
+            if (!GalleryWebDavServer.rootExists()) {
+                Logger.log(TAG, "gallery server: папка ${GalleryWebDavServer.ROOT_DIR} не найдена")
+                Toast.makeText(
+                    this,
+                    "Папка Pictures не найдена — сервер не запущен",
+                    Toast.LENGTH_LONG
+                ).show()
+                return
+            }
+
+            val server = GalleryWebDavServer()
+            server.start(NanoHTTPD.SOCKET_READ_TIMEOUT, false)
+            galleryServer = server
+
+            Logger.log(
+                TAG,
+                "gallery server: запущен на порту ${GalleryWebDavServer.PORT}, " +
+                    "корень ${GalleryWebDavServer.ROOT_DIR}"
+            )
+            Toast.makeText(
+                this,
+                "Сервер галереи запущен: порт ${GalleryWebDavServer.PORT}",
+                Toast.LENGTH_SHORT
+            ).show()
+        } catch (e: Exception) {
+            Logger.log(TAG, "gallery server: ошибка запуска: ${e.message}", e)
+            Toast.makeText(this, "Не удалось запустить сервер галереи", Toast.LENGTH_LONG).show()
+        }
+    }
+
+    private fun stopGalleryServer() {
+        try {
+            galleryServer?.stop()
+            Logger.log(TAG, "gallery server: остановлен")
+        } catch (e: Exception) {
+            Logger.log(TAG, "gallery server: ошибка остановки: ${e.message}", e)
+        } finally {
+            galleryServer = null
+        }
     }
 
     private fun observeSyncResult() {
@@ -122,6 +187,8 @@ class SettingsActivity : AppCompatActivity() {
 
     override fun onDestroy() {
         super.onDestroy()
+        // 🆕 v24.2.9: временно — сервер живёт, пока открыт этот экран.
+        stopGalleryServer()
         Logger.log(TAG, "onDestroy called")
     }
 }
