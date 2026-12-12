@@ -17,11 +17,23 @@ import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
 import com.family.base.BaseApplication
 import com.family.base.databinding.ActivityAppSettingsBinding
+import com.family.base.server.GalleryServerService
 import com.family.base.ui.adapter.CatalogAdapter
 import com.family.base.util.Logger
 import com.family.base.util.TaskReminderPreferences
 
 class AppSettingsActivity : AppCompatActivity() {
+
+    companion object {
+        /**
+         * 🆕 v24.2.9: тумблер «Расшарить галерею на ПК».
+         * По умолчанию включён. Читается сервисом и при загрузке телефона.
+         */
+        const val PREF_GALLERY_ENABLED = "gallery_server_enabled"
+
+        /** 🆕 v24.2.9: помнить, развёрнут ли блок «Внешний вид». */
+        private const val PREF_THEME_EXPANDED = "theme_block_expanded"
+    }
 
     private lateinit var binding: ActivityAppSettingsBinding
     private val TAG = "AppSettingsActivity"
@@ -30,6 +42,9 @@ class AppSettingsActivity : AppCompatActivity() {
      * 🆕 v20.4.2: защита от рекурсии при программной установке isChecked.
      */
     private var suppressNotificationsListener = false
+
+    /** 🆕 v24.2.9: аналогичная защита для тумблера галереи. */
+    private var suppressGalleryListener = false
 
     /**
      * 🆕 Порог ревизии: человекочитаемые варианты и соответствующие дни.
@@ -85,12 +100,14 @@ class AppSettingsActivity : AppCompatActivity() {
 
         binding.btnBack.setOnClickListener { finish() }
 
+        setupThemeExpander()
         setupLanguageSpinner()
         setupSortSpinner()
         setupRevisionSpinner()
         setupThemeSelector()
         setupNotificationsSwitch()
         setupTodayDialogSwitch()
+        setupGalleryServerSwitch()
         loadSettings()
 
         Logger.log(TAG, "=== AppSettingsActivity onCreate FINISHED ===")
@@ -101,6 +118,79 @@ class AppSettingsActivity : AppCompatActivity() {
         // 🆕 v20.4.2: если пользователь вернулся из системных настроек —
         // обновляем состояние переключателя.
         updateNotificationsSwitch()
+    }
+
+    // ============================================================
+    // 🆕 v24.2.9: СВОРАЧИВАЕМЫЙ БЛОК «ВНЕШНИЙ ВИД»
+    // ============================================================
+
+    private fun setupThemeExpander() {
+        val prefs = getSharedPreferences(BaseApplication.PREFS_NAME, MODE_PRIVATE)
+        val expanded = prefs.getBoolean(PREF_THEME_EXPANDED, false)
+        applyThemeExpanded(expanded)
+
+        binding.headerTheme.setOnClickListener {
+            val show = binding.themeContainer.visibility != View.VISIBLE
+            applyThemeExpanded(show)
+            prefs.edit().putBoolean(PREF_THEME_EXPANDED, show).apply()
+            Logger.log(TAG, "theme block expanded=$show")
+        }
+
+        Logger.log(TAG, "setupThemeExpander: начальное состояние expanded=$expanded")
+    }
+
+    private fun applyThemeExpanded(expanded: Boolean) {
+        binding.themeContainer.visibility = if (expanded) View.VISIBLE else View.GONE
+        binding.tvThemeArrow.text = if (expanded) "▾" else "▸"
+    }
+
+    // ============================================================
+    // 🆕 v24.2.9: ТУМБЛЕР «РАСШАРИТЬ ГАЛЕРЕЮ НА ПК»
+    // ============================================================
+
+    private fun setupGalleryServerSwitch() {
+        binding.switchGalleryServer.setOnCheckedChangeListener { _, isChecked ->
+            if (suppressGalleryListener) return@setOnCheckedChangeListener
+
+            Logger.log(TAG, "Gallery server toggled: $isChecked")
+            saveSetting(PREF_GALLERY_ENABLED, isChecked)
+
+            if (isChecked) {
+                GalleryServerService.start(this)
+                Toast.makeText(
+                    this,
+                    "Галерея будет доступна на ПК (папка Pictures)",
+                    Toast.LENGTH_SHORT
+                ).show()
+            } else {
+                GalleryServerService.stop(this)
+                Toast.makeText(this, "Сервер галереи остановлен", Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
+
+    /**
+     * 🆕 v24.2.9: загрузить состояние тумблера и, если включён,
+     * убедиться, что сервис действительно работает (например, после
+     * принудительной остановки приложения).
+     */
+    private fun loadGalleryServerSetting() {
+        val prefs = getSharedPreferences(BaseApplication.PREFS_NAME, MODE_PRIVATE)
+        val enabled = prefs.getBoolean(PREF_GALLERY_ENABLED, true)
+
+        suppressGalleryListener = true
+        binding.switchGalleryServer.isChecked = enabled
+        suppressGalleryListener = false
+
+        if (enabled && !GalleryServerService.isRunning) {
+            Logger.log(TAG, "loadGalleryServerSetting: включено, но не запущено — стартуем сервис")
+            GalleryServerService.start(this)
+        }
+
+        Logger.log(
+            TAG,
+            "loadGalleryServerSetting: enabled=$enabled, running=${GalleryServerService.isRunning}"
+        )
     }
 
     // ============================================================
@@ -383,6 +473,9 @@ class AppSettingsActivity : AppCompatActivity() {
             // 🆕 v20.3.4: сводка на сегодня
             loadTodayDialogSetting()
 
+            // 🆕 v24.2.9: сервер галереи
+            loadGalleryServerSetting()
+
             // Язык
             val savedLanguage = prefs.getString("language", "Русский")
             val langIndex = languages.indexOf(savedLanguage).coerceAtLeast(0)
@@ -416,7 +509,7 @@ class AppSettingsActivity : AppCompatActivity() {
         // Точное совпадение?
         var index = revisionDays.indexOfFirst { it == savedDays }
         if (index < 0) {
-            // Ближайший по绝对值 разнице.
+            // Ближайший по абсолютной разнице.
             var bestDiff = Int.MAX_VALUE
             revisionDays.forEachIndexed { i, d ->
                 val diff = kotlin.math.abs(d - savedDays)
