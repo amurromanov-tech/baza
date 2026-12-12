@@ -34,8 +34,7 @@ import java.util.TimeZone
  *  - MOVE               — переименование/перемещение
  *
  * Доступ: Basic Auth. Логин и пароль берутся из Config
- * (LOCAL_WEBDAV_USER / LOCAL_WEBDAV_PASSWORD) — один пароль для всех,
- * как договорились.
+ * (LOCAL_WEBDAV_USER / LOCAL_WEBDAV_PASSWORD) — один пароль для всех.
  *
  * Корень: /storage/emulated/0/Pictures. Выход за пределы корня запрещён
  * (проверка canonicalPath), попытки вида `../` отсекаются.
@@ -44,6 +43,13 @@ import java.util.TimeZone
  * Удаление файла с ПК удаляет его на телефоне навсегда (корзины в WebDAV нет).
  *
  * Сервер ничего не запускает сам: старт/стоп — снаружи (сервис, тумблер).
+ *
+ * 🆕 v24.2.9-fix: 207 Multi-Status теперь берётся из NanoHTTPD
+ * (Response.Status.MULTI_STATUS). Причина: в этой библиотеке
+ * IStatus.getDescription() возвращает строку ВМЕСТЕ с кодом
+ * ("207 Multi-Status"), а send() пишет "HTTP/1.1 " + description.
+ * Свой статус с описанием "Multi-Status" давал кривую строку
+ * "HTTP/1.1 Multi-Status" → rclone падал с malformed status code.
  */
 class GalleryWebDavServer(port: Int = PORT) : NanoHTTPD(port) {
 
@@ -57,12 +63,6 @@ class GalleryWebDavServer(port: Int = PORT) : NanoHTTPD(port) {
         const val ROOT_DIR = "/storage/emulated/0/Pictures"
 
         private const val XML_HEADER = "<?xml version=\"1.0\" encoding=\"utf-8\"?>"
-
-        /** 207 Multi-Status — в NanoHTTPD такого статуса нет, объявляем свой. */
-        private val STATUS_MULTI_STATUS = object : NanoHTTPD.Response.IStatus {
-            override fun getRequestStatus(): Int = 207
-            override fun getDescription(): String = "Multi-Status"
-        }
 
         /** Проверка, что папка вообще существует (для UI/сервиса). */
         fun rootExists(): Boolean = File(ROOT_DIR).isDirectory
@@ -164,7 +164,7 @@ class GalleryWebDavServer(port: Int = PORT) : NanoHTTPD(port) {
 
         val xml = buildMultiStatus(entries)
         return NanoHTTPD.newFixedLengthResponse(
-            STATUS_MULTI_STATUS,
+            NanoHTTPD.Response.Status.MULTI_STATUS,
             "application/xml; charset=utf-8",
             xml
         )
