@@ -44,12 +44,15 @@ import java.util.TimeZone
  *
  * Сервер ничего не запускает сам: старт/стоп — снаружи (сервис, тумблер).
  *
- * 🆕 v24.2.9-fix: 207 Multi-Status теперь берётся из NanoHTTPD
- * (Response.Status.MULTI_STATUS). Причина: в этой библиотеке
- * IStatus.getDescription() возвращает строку ВМЕСТЕ с кодом
- * ("207 Multi-Status"), а send() пишет "HTTP/1.1 " + description.
- * Свой статус с описанием "Multi-Status" давал кривую строку
- * "HTTP/1.1 Multi-Status" → rclone падал с malformed status code.
+ * 🆕 v24.2.9-fix1: 207 Multi-Status берётся из NanoHTTPD
+ * (в этой библиотеке IStatus.getDescription() возвращает строку ВМЕСТЕ
+ * с кодом, а send() пишет "HTTP/1.1 " + description).
+ *
+ * 🆕 v24.2.9-fix2: ВЫЧИТЫВАЕМ ТЕЛО ЗАПРОСА (кроме PUT).
+ * PROPFIND от rclone приходит с XML-телом. Если его не прочитать,
+ * остаток XML остаётся в сокете и при keep-alive разбирается как
+ * следующий запрос: "BAD REQUEST: Syntax error. HTTP verb <?xml unhandled".
+ * Из-за этого ломалось копирование файлов на телефон (mkParentDir).
  */
 class GalleryWebDavServer(port: Int = PORT) : NanoHTTPD(port) {
 
@@ -77,6 +80,9 @@ class GalleryWebDavServer(port: Int = PORT) : NanoHTTPD(port) {
         val rawUri = (session.uri ?: "/").substringBefore('?')
 
         val response: NanoHTTPD.Response = try {
+            // 🆕 fix2: без этого keep-alive ломается на PROPFIND.
+            consumeRequestBody(session, method)
+
             if (!isAuthorized(session)) {
                 unauthorized()
             } else {
@@ -101,6 +107,33 @@ class GalleryWebDavServer(port: Int = PORT) : NanoHTTPD(port) {
 
         Logger.log(TAG, "$method $rawUri → ${response.status.requestStatus}")
         return response
+    }
+
+    /**
+     * 🆕 fix2: вычитывает тело запроса, чтобы оно не «протекало»
+     * в следующий запрос при keep-alive.
+     *
+     * PUT НЕ трогаем: там тело — это сам файл, его читает handlePut
+     * потоком (без буферизации в памяти).
+     */
+    private fun consumeRequestBody(session: NanoHTTPD.IHTTPSession, method: String) {
+        if (method == "PUT") return
+
+        val length = session.headers["content-length"]?.toLongOrNull() ?: 0L
+        if (length <= 0L) return
+
+        try {
+            val buffer = ByteArray(8 * 1024)
+            var remaining = length
+            while (remaining > 0) {
+                val toRead = minOf(buffer.size.toLong(), remaining).toInt()
+                val read = session.inputStream.read(buffer, 0, toRead)
+                if (read <= 0) break
+                remaining -= read
+            }
+        } catch (e: Exception) {
+            Logger.log(TAG, "consumeRequestBody($method) error: ${e.message}")
+        }
     }
 
     // ============================================================
