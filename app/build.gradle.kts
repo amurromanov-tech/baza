@@ -12,8 +12,8 @@ android {
         applicationId = "com.family.base"
         minSdk = 24
         targetSdk = 34
-        versionCode = 346
-        versionName = "24.3.4"
+        versionCode = 347
+        versionName = "24.3.5"
 
         manifestPlaceholders["appAuthRedirectScheme"] = "com.family.base"
 
