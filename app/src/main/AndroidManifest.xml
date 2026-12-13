@@ -128,6 +128,23 @@
         </receiver>
 
         <!-- ============================================================ -->
+        <!-- 🆕 v24.2.9: RECEIVER автозапуска сервера галереи             -->
+        <!-- После загрузки телефона и после обновления приложения —       -->
+        <!-- поднимает GalleryServerService, если тумблер включён.         -->
+        <!-- Сама логика и проверка тумблера — внутри приёмника.           -->
+        <!-- ============================================================ -->
+        <receiver
+            android:name=".server.GalleryBootReceiver"
+            android:enabled="true"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.QUICKBOOT_POWERON" />
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+            </intent-filter>
+        </receiver>
+
+        <!-- ============================================================ -->
         <!-- 🆕 v24.2.9: СЕРВИС ГАЛЕРЕИ (WebDAV, раздача /Pictures)      -->
         <!-- Работает в foreground с уведомлением. Экспорт наружу не     -->
         <!-- нужен — запускается только из приложения (тумблер, boot).    -->
