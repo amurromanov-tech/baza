@@ -30,6 +30,7 @@ import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.io.File
+import java.util.Collections
 import java.util.concurrent.TimeUnit
 
 /**
@@ -44,9 +45,15 @@ import java.util.concurrent.TimeUnit
  * Retry: 3 попытки с backoff 1с, 2с, 4с.
  * Логи: [CATALOG_SYNC] и [RECIPE_SYNC] — раздельные.
  *
- * Всё остальное (mergeData, uploadDataToDisk, syncImages, uploadUnsynced*,
- * checkWebDavAvailability, ensureValidToken, cleanupRecipeTombstonesLocal) —
- * без изменений.
+ * 🆕 v24.2.9 (13.12.2026): «вечная очередь медиа».
+ * Если файла медиа нет ни на ПК, ни на телефоне (404), он всё равно
+ * каждый раз попадал в счётчик «Медиа в очереди» и в лог — строка
+ * «⏳ Медиа в очереди: 15» появлялась после каждой синхронизации.
+ * Теперь:
+ *   - в очередь считаются только те медиа, которые РЕАЛЬНО можно
+ *     отправить (файл есть на телефоне);
+ *   - отсутствующие на ПК (404) запоминаются в [reportedMissingMedia]:
+ *     логируются один раз и больше не запрашиваются в этой сессии.
  */
 class SyncViewModel(
     private val db: AppDatabase,
@@ -84,6 +91,14 @@ class SyncViewModel(
     private val applicationScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var forceSyncJob: Job? = null
     private var forceSyncRequested = false
+
+    /**
+     * 🆕 v24.2.9: медиа, файлов которых нет на ПК (404).
+     * Логируем один раз и не дёргаем повторно в этой сессии,
+     * иначе каждая синхронизация делает 15 запросов и 15 строк лога.
+     */
+    private val reportedMissingMedia: MutableSet<String> =
+        Collections.synchronizedSet(mutableSetOf<String>())
 
     // ============================================================
     // 🆕 v23.4.1: КЛИЕНТ ДЛЯ ДИАГНОСТИКИ WEBDAV
@@ -466,9 +481,22 @@ class SyncViewModel(
         val tPendingCount = System.currentTimeMillis()
         val pendingCount = db.outboxDao().getPendingCount()
         Logger.log(TAG, "TIMING: finalizeSync getPendingCount took ${System.currentTimeMillis() - tPendingCount}ms")
+
+        // 🆕 v24.2.9: в «очередь медиа» считаем только то, что реально можно
+        // отправить — то есть файл есть на телефоне. Медиа, которых нет ни на ПК,
+        // ни локально (404), больше не висят вечным счётчиком.
+        val appContext = appContext()
         val unsyncedMediaCount = withContext(Dispatchers.IO) {
-            db.recipeMediaDao().getAllRaw().count { !it.imageSynced && !it.isDeleted }
+            db.recipeMediaDao().getAllRaw().count { media ->
+                if (media.imageSynced) return@count false
+                if (media.isDeleted) return@count false
+                val name = media.imageUrl
+                if (name.isNullOrBlank()) return@count false
+                val file = ImageUtils.getRecipeMediaFile(appContext, media.recipeId, name)
+                file.exists() && file.length() > 0L
+            }
         }
+
         if (pendingCount > 0 || unsyncedMediaCount > 0) {
             onSyncStatusChanged(SyncStatus.PENDING)
         } else {
@@ -984,6 +1012,8 @@ class SyncViewModel(
         val allMedia = withContext(Dispatchers.IO) { db.recipeMediaDao().getAllRaw() }
         val toDownload = allMedia.filter { media ->
             if (media.isDeleted) return@filter false
+            // 🆕 v24.2.9: файл уже известен как отсутствующий на ПК — не дёргаем снова
+            if (media.id in reportedMissingMedia) return@filter false
             val name = media.imageUrl
             if (name.isNullOrBlank()) return@filter false
             val f = ImageUtils.getRecipeMediaFile(appContext, media.recipeId, name)
@@ -1023,16 +1053,27 @@ class SyncViewModel(
                 }
 
                 val localFile = File(dir, fileName)
-                
+
                 // 🆕 v24.2.6 (10.12.2026): потоковое скачивание в файл (без загрузки в память)
                 // Решает OutOfMemoryError для больших видео (130+ МБ).
                 val success = repository.downloadRecipeMediaToFile(media.recipeId, fileName, localFile)
-                
+
                 if (!success) {
                     // Проверяем, это 404 (файл не найден) или ошибка сети
                     val existsOnDisk = repository.recipeMediaExistsOnDisk(media.recipeId, fileName)
                     if (existsOnDisk == false) {
                         notFoundOnDisk++
+
+                        // 🆕 v24.2.9: логируем один раз за сессию и запоминаем,
+                        // чтобы не спамить лог каждую синхронизацию.
+                        if (reportedMissingMedia.add(media.id)) {
+                            Logger.log(
+                                TAG,
+                                "syncRecipeMedia: файла нет на ПК (404), запоминаем как отсутствующий: " +
+                                    "${media.recipeId}/$fileName (mediaId=${media.id})"
+                            )
+                        }
+
                         if (media.imageSynced) {
                             val updated = media.copy(imageSynced = false)
                             withContext(Dispatchers.IO) { db.recipeMediaDao().updateMedia(updated) }
@@ -1044,7 +1085,7 @@ class SyncViewModel(
                         return@forEachIndexed
                     }
                 }
-                
+
                 downloadedCount++
                 val fileSize = localFile.length()
                 Logger.log(TAG, "syncRecipeMedia: OK ${media.recipeId}/$fileName (${fileSize / 1024} КБ)")
