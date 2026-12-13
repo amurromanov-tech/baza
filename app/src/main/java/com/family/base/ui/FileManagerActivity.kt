@@ -7,6 +7,7 @@ import android.os.Bundle
 import android.view.View
 import android.widget.EditText
 import android.widget.Toast
+import androidx.activity.OnBackPressedCallback
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.FileProvider
@@ -37,12 +38,14 @@ import java.util.Locale
  * 🆕 v24.2.9: ГАЛЕРЕЯ ТЕЛЕФОНА И КОПИРОВАНИЕ.
  *  - в корне списка ПК первым идёт закреплённый пункт «📱 Галерея телефона»;
  *  - внутри — обычный список папок и файлов из /Pictures;
- *  - долгое нажатие даёт копирование:
- *      • в галерее   → «📤 Отправить на ПК…» (выбор папки на ПК);
- *      • в папке ПК  → «📥 Скачать в галерею…» (выбор папки в Pictures);
- *  - папки копируются целиком со структурой;
- *  - при совпадении имён — вопрос «Перезаписать N файлов?» (Перезаписать / Пропустить / Отмена);
- *  - прогресс: «12 из 47 · имя файла».
+ *  - долгое нажатие даёт копирование в обе стороны (с выбором папки);
+ *  - папки копируются целиком, при совпадении имён — вопрос о перезаписи.
+ *
+ * 🆕 v24.2.9-fix: НАВИГАЦИЯ ВНУТРИ ОДНОГО ЭКРАНА.
+ *  Раньше на каждую папку создавался новый FileManagerActivity, а старый
+ *  закрывался (finish). Из-за этого системная кнопка «Назад» выбрасывала
+ *  в корень проекта (MainActivity). Теперь папки открываются в этом же
+ *  экране, а «Назад» поднимается на уровень выше.
  */
 class FileManagerActivity : AppCompatActivity() {
 
@@ -91,7 +94,10 @@ class FileManagerActivity : AppCompatActivity() {
         }
 
         viewModel = ViewModelProvider(this)[FileManagerViewModel::class.java]
-        pcRepository = FileManagerRepository(AppDatabase.getInstance(applicationContext), TokenStorage(this))
+        pcRepository = FileManagerRepository(
+            AppDatabase.getInstance(applicationContext),
+            TokenStorage(this)
+        )
 
         localMode = intent.getBooleanExtra(EXTRA_LOCAL_MODE, false)
         currentPath = intent.getStringExtra(EXTRA_PATH)?.takeIf { it.isNotEmpty() }
@@ -103,17 +109,39 @@ class FileManagerActivity : AppCompatActivity() {
         setupRecyclerView()
         setupSwipeRefresh()
         setupListeners()
+        setupBackHandler()
         observeViewModel()
 
+        loadCurrentFolder()
+
+        viewModel.cleanupCache()
+
+        Logger.log(TAG, "=== FileManagerActivity onCreate FINISHED ===")
+    }
+
+    // ============================================================
+    // ЗАГРУЗКА ТЕКУЩЕЙ ПАПКИ
+    // ============================================================
+
+    private fun loadCurrentFolder() {
         if (localMode) {
             viewModel.openLocalFolder(currentPath)
         } else {
             viewModel.openFolder(currentPath)
         }
+    }
 
-        viewModel.cleanupCache()
+    /**
+     * 🆕 v24.2.9-fix: переход в папку БЕЗ создания нового экрана.
+     */
+    private fun openInPlace(path: String, local: Boolean) {
+        Logger.log(TAG, "openInPlace: path=$path, local=$local")
 
-        Logger.log(TAG, "=== FileManagerActivity onCreate FINISHED ===")
+        localMode = local
+        currentPath = path
+        supportActionBar?.title = buildTitle()
+
+        loadCurrentFolder()
     }
 
     // ============================================================
@@ -152,38 +180,40 @@ class FileManagerActivity : AppCompatActivity() {
         }
     }
 
-    private fun navigateUp() {
-        if (localMode) {
-            if (currentPath == LocalGalleryRepository.ROOT_DIR) {
-                finish()
-            } else {
-                val parent = currentPath.substringBeforeLast('/').ifEmpty { LocalGalleryRepository.ROOT_DIR }
-                openLocal(parent)
+    /**
+     * 🆕 v24.2.9-fix: системная кнопка «Назад» — на уровень выше,
+     * и только из корня закрывает экран.
+     */
+    private fun setupBackHandler() {
+        onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
+            override fun handleOnBackPressed() {
+                Logger.log(TAG, "system back pressed")
+                if (canGoUp()) {
+                    navigateUp()
+                } else {
+                    isEnabled = false
+                    onBackPressedDispatcher.onBackPressed()
+                }
             }
+        })
+    }
+
+    private fun canGoUp(): Boolean {
+        val root = if (localMode) LocalGalleryRepository.ROOT_DIR else FileManagerRepository.ROOT_PATH
+        return currentPath.trimEnd('/') != root.trimEnd('/')
+    }
+
+    private fun navigateUp() {
+        if (!canGoUp()) {
+            finish()
             return
         }
 
-        if (currentPath == FileManagerRepository.ROOT_PATH) {
-            finish()
-        } else {
-            val parentPath = currentPath.substringBeforeLast('/')
-                .ifEmpty { FileManagerRepository.ROOT_PATH }
-            val intent = Intent(this, FileManagerActivity::class.java).apply {
-                putExtra(EXTRA_PATH, parentPath)
-            }
-            startActivity(intent)
-            finish()
-        }
-    }
+        val root = if (localMode) LocalGalleryRepository.ROOT_DIR else FileManagerRepository.ROOT_PATH
+        val parent = currentPath.trimEnd('/').substringBeforeLast('/').ifEmpty { root }
 
-    /** Переход внутри локальной галереи (новый экран). */
-    private fun openLocal(path: String) {
-        val intent = Intent(this, FileManagerActivity::class.java).apply {
-            putExtra(EXTRA_LOCAL_MODE, true)
-            putExtra(EXTRA_PATH, path)
-        }
-        startActivity(intent)
-        finish()
+        Logger.log(TAG, "navigateUp: $currentPath → $parent")
+        openInPlace(parent, localMode)
     }
 
     // ============================================================
@@ -263,8 +293,7 @@ class FileManagerActivity : AppCompatActivity() {
     }
 
     /**
-     * 🆕 v24.2.9: в корне ПК-листа первым идёт закреплённый пункт
-     * «📱 Галерея телефона». Сортировка и список ПК его не двигают.
+     * В корне ПК-листа первым идёт закреплённый пункт «📱 Галерея телефона».
      */
     private fun buildDisplayList(items: List<FileManagerItem>): List<FileManagerItem> {
         if (localMode) return items
@@ -317,20 +346,12 @@ class FileManagerActivity : AppCompatActivity() {
     private fun onFolderClick(item: FileManagerItem) {
         if (item.path == LOCAL_GALLERY_MARKER) {
             Logger.log(TAG, "onFolderClick: открываем галерею телефона")
-            openLocal(LocalGalleryRepository.ROOT_DIR)
+            openInPlace(LocalGalleryRepository.ROOT_DIR, local = true)
             return
         }
 
         Logger.log(TAG, "openSubfolder: ${item.name} → ${item.path}")
-
-        if (localMode) {
-            openLocal(item.path)
-        } else {
-            val intent = Intent(this, FileManagerActivity::class.java).apply {
-                putExtra(EXTRA_PATH, item.path)
-            }
-            startActivity(intent)
-        }
+        openInPlace(item.path, localMode)
     }
 
     private fun openFile(item: FileManagerItem) {
@@ -343,13 +364,11 @@ class FileManagerActivity : AppCompatActivity() {
 
         val ext = item.name.substringAfterLast('.', "").lowercase(Locale.US)
 
-        // Видео — плеер со списком (локально или по URL)
         if (ext in STREAMABLE_VIDEO_EXTENSIONS) {
             openVideo(item)
             return
         }
 
-        // Фото — полноэкранный просмотр со свайпом
         if (ext in IMAGE_EXTENSIONS) {
             openImages(item)
             return
@@ -363,7 +382,7 @@ class FileManagerActivity : AppCompatActivity() {
     }
 
     // ============================================================
-    // ПРОСМОТР ВИДЕО
+    // ПРОСМОТР ВИДЕО И ФОТО
     // ============================================================
 
     private fun openVideo(item: FileManagerItem) {
@@ -403,10 +422,6 @@ class FileManagerActivity : AppCompatActivity() {
         startActivity(intent)
     }
 
-    // ============================================================
-    // ПРОСМОТР ФОТО
-    // ============================================================
-
     private fun openImages(item: FileManagerItem) {
         val siblings = (viewModel.items.value ?: emptyList()).filter { candidate ->
             !candidate.isFolder &&
@@ -443,7 +458,7 @@ class FileManagerActivity : AppCompatActivity() {
     }
 
     // ============================================================
-    // ОТКРЫТИЕ ПРОЧИХ ФАЙЛОВ
+    // ПРОЧИЕ ФАЙЛЫ
     // ============================================================
 
     private fun openRemoteWithSystemApp(item: FileManagerItem) {
@@ -559,7 +574,7 @@ class FileManagerActivity : AppCompatActivity() {
     }
 
     // ============================================================
-    // 🆕 v24.2.9: КОПИРОВАНИЕ ТЕЛЕФОН → ПК
+    // КОПИРОВАНИЕ
     // ============================================================
 
     private fun startCopyLocalToPc(item: FileManagerItem) {
@@ -577,10 +592,6 @@ class FileManagerActivity : AppCompatActivity() {
             }
         ).show()
     }
-
-    // ============================================================
-    // 🆕 v24.2.9: КОПИРОВАНИЕ ПК → ТЕЛЕФОН
-    // ============================================================
 
     private fun startCopyPcToLocal(item: FileManagerItem) {
         FolderPickerDialog(
@@ -674,7 +685,7 @@ class FileManagerActivity : AppCompatActivity() {
     private fun currentUserName(): String? = TokenStorage(this).getCurrentUser()
 
     // ============================================================
-    // ОСТАЛЬНЫЕ ДЕЙСТВИЯ
+    // СОЗДАНИЕ ПАПКИ, СКАЧИВАНИЕ, ПЕРЕИМЕНОВАНИЕ, УДАЛЕНИЕ
     // ============================================================
 
     private fun showCreateFolderDialog() {
@@ -713,8 +724,6 @@ class FileManagerActivity : AppCompatActivity() {
     }
 
     private fun downloadFile(item: FileManagerItem) {
-        Logger.log(TAG, "downloadFile: ${item.name}")
-
         val dialog = AlertDialog.Builder(this)
             .setTitle("Скачивание")
             .setMessage("0 %")
