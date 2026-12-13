@@ -1,30 +1,32 @@
 package com.family.base.ui
 
 import android.content.Context
+import androidx.appcompat.app.AlertDialog
 import com.family.base.data.model.FileManagerItem
 import com.family.base.util.Logger
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import androidx.appcompat.app.AlertDialog
 
 /**
  * 🆕 v24.2.9: диалог выбора папки (дерево с навигацией).
  *
  * Нужен для копирования в обе стороны:
- *  - «Отправить на ПК…»      → дерево папок ПК (начиная с /FileManager);
- *  - «Скачать в галерею…»    → дерево папок телефона (начиная с /Pictures).
+ *  - «Отправить на ПК…»   → дерево папок ПК (начиная с /FileManager);
+ *  - «Скачать в галерею…» → дерево папок телефона (начиная с /Pictures).
  *
  * Как работает:
- *  - показывает текущую папку как заголовок, полный путь — в подзаголовке;
+ *  - заголовок: назначение + текущий путь (две строки);
  *  - список: «⬆️ Наверх» (если мы не в корне) + вложенные папки;
  *  - тап по папке — заходим внутрь (диалог перерисовывается);
- *  - кнопка «Выбрать эту папку» — отдаёт текущий путь в колбэк;
- *  - кнопка «Отмена» — закрывает без выбора.
+ *  - «Выбрать эту папку» — отдаёт текущий путь в колбэк;
+ *  - «Отмена» — закрывает без выбора.
  *
- * Источник данных передаётся снаружи (лямбда), поэтому один класс
- * обслуживает и WebDAV на ПК, и локальную галерею телефона.
+ * 🆕 v24.2.9-fix: раньше путь выводился через setMessage(), а список — через
+ * setItems(). В AlertDialog сообщение ПЕРЕКРЫВАЕТ список (AlertController
+ * сначала берёт message, потом adapter), поэтому папки не отображались
+ * и «выбор» был фиктивным. Теперь путь в заголовке, а в теле только список.
  */
 class FolderPickerDialog(
     private val context: Context,
@@ -42,6 +44,8 @@ class FolderPickerDialog(
     companion object {
         private const val TAG = "FolderPickerDialog"
         private const val ITEM_UP = "⬆️ Наверх"
+        private const val ITEM_EMPTY = "(папок внутри нет)"
+        private const val ITEM_ERROR = "⚠️ Не удалось получить список"
     }
 
     private var currentDialog: AlertDialog? = null
@@ -59,10 +63,15 @@ class FolderPickerDialog(
         currentDialog?.dismiss()
 
         scope.launch {
-            val allFolders = try {
-                listFolders(path).filter { it.isFolder && !it.name.startsWith(".") }
+            var errorOccurred = false
+
+            val folders = try {
+                listFolders(path)
+                    .filter { it.isFolder && !it.name.startsWith(".") }
+                    .sortedBy { it.name.lowercase() }
             } catch (e: Exception) {
                 Logger.log(TAG, "showPath: ошибка загрузки '$path': ${e.message}", e)
+                errorOccurred = true
                 emptyList()
             }
 
@@ -70,16 +79,16 @@ class FolderPickerDialog(
 
             val names = ArrayList<String>()
             if (canGoUp) names.add(ITEM_UP)
-            allFolders.forEach { names.add("📁 ${it.name}") }
 
-            if (names.isEmpty()) {
-                names.add("(папок внутри нет)")
+            when {
+                errorOccurred -> names.add(ITEM_ERROR)
+                folders.isEmpty() -> names.add(ITEM_EMPTY)
+                else -> folders.forEach { names.add("📁 ${it.name}") }
             }
 
             withContext(Dispatchers.Main) {
                 val builder = AlertDialog.Builder(context)
-                    .setTitle(title)
-                    .setMessage("Текущая папка:\n$path")
+                    .setTitle("$title\n$path")
                     .setPositiveButton("Выбрать эту папку") { _, _ ->
                         Logger.log(TAG, "выбрана папка: $path")
                         onPicked(path)
@@ -97,9 +106,9 @@ class FolderPickerDialog(
                     }
 
                     val folderIndex = which - upOffset
-                    val folder = allFolders.getOrNull(folderIndex)
+                    val folder = folders.getOrNull(folderIndex)
                     if (folder == null) {
-                        Logger.log(TAG, "нажато на пустую строку, игнорируем")
+                        Logger.log(TAG, "нажато на служебную строку, игнорируем")
                         return@setItems
                     }
 
@@ -117,9 +126,11 @@ class FolderPickerDialog(
     /** Родительская папка, но не выше корня. */
     private fun parentOf(path: String): String {
         val normalized = path.trimEnd('/')
-        if (normalized == rootPath.trimEnd('/')) return rootPath
+        val rootNormalized = rootPath.trimEnd('/')
 
-        val parent = normalized.substringBeforeLast('/', missingDelimiterValue = rootPath)
-        return if (parent.length < rootPath.trimEnd('/').length) rootPath else parent
+        if (normalized == rootNormalized) return rootPath
+
+        val parent = normalized.substringBeforeLast('/', missingDelimiterValue = rootNormalized)
+        return if (parent.length < rootNormalized.length) rootPath else parent
     }
 }
