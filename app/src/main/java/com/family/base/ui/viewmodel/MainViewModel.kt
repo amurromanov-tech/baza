@@ -206,6 +206,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
         // ============================================================
         // 🆕 v23.4.9: системная папка «📁 Файловый менеджер».
+        // Создаётся рядом с «🖼️ Галерея» и «🍳 Рецепты» — один раз
+        // при первом запуске. Содержимое (файлы) живёт на ПК через
+        // ZeroTier/WebDAV, в локальной БД хранится только запись
+        // папки для отображения в корне и перехвата клика в MainActivity.
         // ============================================================
         try {
             fileManagerRepository.ensureFileManagerFolder(currentUser)
@@ -301,6 +305,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 fixedCount++
                 Logger.log(TAG, "Cleared bad imageUrl for item '${item.name}' (was: $current, local file exists)")
             } else {
+                // 🆕 v24.1.16 (10.12.2026): FIX бага "битого" imageUrl.
+                // Если imageUrl "битый" (не соответствует формату "images/<id>.jpg")
+                // И локального файла нет — очищаем imageUrl, чтобы не логировать
+                // эту запись при каждом старте приложения.
                 db.itemDao().clearImageUrl(item.id)
                 fixedCount++
                 Logger.log(TAG, "Cleared bad imageUrl for item '${item.name}' (was: $current, no local file)")
@@ -396,6 +404,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     entries.addAll(bottomBlock)
 
                     // 🆕 v23.4.9: «Файловый менеджер» всегда последним в корне.
+                    // Пользователь хочет, чтобы эта системная папка была «прижата»
+                    // к самому низу списка — даже если добавятся новые папки.
+                    // Работает только в корне (currentFolderId == null), т.к.
+                    // в подпапках «Файловый менеджер» не отображается.
                     if (currentFolderId == null) {
                         val fmIndex = entries.indexOfFirst {
                             it is FolderEntity &&
