@@ -7,6 +7,7 @@ import com.family.base.util.ImageUtils
 import com.family.base.util.PurchaseFolderHelper
 import com.family.base.data.local.AppDatabase
 import com.family.base.data.local.OutboxLogger
+import com.family.base.data.local.dao.NestedItemsStats
 import com.family.base.data.local.entity.ItemEntity
 import com.family.base.data.local.entity.OutboxEntity
 import com.family.base.data.local.entity.FolderEntity
@@ -19,27 +20,23 @@ import java.util.UUID
 
 /**
  * Делегат MainViewModel: всё, что связано с папками и предметами.
- *
  * 🆕 v20.3.8: writeOffItem(...) принимает onDone(archived: Boolean).
- *
  * 🆕 v20.3.9: запрет удаления для Римы и Димы.
- *  - canDelete() читает AppUser.canDelete(currentUserProvider()).
- *  - Заблокированы: deleteItem, deleteItemSafely, deleteFolder,
- *    deleteFolderSafely, detachAllChildrenAndDelete, detachAllFolderChildrenAndDelete.
- *  - НЕ заблокированы: writeOffItem, unarchiveItem — там markItemDeleted
- *    используется как внутренняя механика (списание/слияние), не удаление.
- *
+ * canDelete() читает AppUser.canDelete(currentUserProvider()).
+ * Заблокированы: deleteItem, deleteItemSafely, deleteFolder,
+ * deleteFolderSafely, detachAllChildrenAndDelete, detachAllFolderChildrenAndDelete.
+ * НЕ заблокированы: writeOffItem, unarchiveItem — там markItemDeleted
+ * используется как внутренняя механика (списание/слияние), не удаление.
  * 🆕 v20.6.7: createItem() сразу проставляет imageUrl = "images/<id>.jpg"
- *  локально, если переданы imageBytes. Раньше imageUrl выставлялся только
- *  после uploadItemImage (синка) — и в списке/карточке фото не было до синка.
- *  Синк это не ломает: uploadItemImage пишет то же значение.
- *
+ * локально, если переданы imageBytes. Раньше imageUrl выставлялся только
+ * после uploadItemImage (синка) — и в списке/карточке фото не было до синка.
+ * Синк это не ломает: uploadItemImage пишет то же значение.
  * 🆕 v20.7.5 (миграция 20→21): createItem/createFolder теперь явно
- *  выставляют imageSynced = false / iconSynced = false при локальном
- *  сохранении фото/иконки. Это разделяет «файл в кэше» (imageUrl)
- *  и «файл залит на Диск» (imageSynced). uploadUnsyncedImages будет
- *  фильтровать по imageSynced, поэтому новые фото больше не будут
- *  отсекаться фильтром imageUrl.isNullOrEmpty() (баг v20.6.13–20.7.4).
+ * выставляют imageSynced = false / iconSynced = false при локальном
+ * сохранении фото/иконки. Это разделяет «файл в кэше» (imageUrl)
+ * и «файл залит на Диск» (imageSynced). uploadUnsyncedImages будет
+ * фильтровать по imageSynced, поэтому новые фото больше не будут
+ * отсекаться фильтром imageUrl.isNullOrEmpty() (баг v20.6.13–20.7.4).
  */
 class CatalogViewModel(
     private val db: AppDatabase,
@@ -50,12 +47,9 @@ class CatalogViewModel(
     private val appContextProvider: () -> Context,
     private val onContentsChanged: () -> Unit
 ) {
-
     private val TAG = "CatalogViewModel"
-
     private val currentUser: String
         get() = currentUserProvider()
-
     private fun appContext(): Context = appContextProvider()
 
     /**
@@ -80,7 +74,6 @@ class CatalogViewModel(
     // ============================================================
     // ИСТОРИЯ (прокси в HistoryViewModel)
     // ============================================================
-
     private suspend fun writeHistory(
         itemId: String,
         itemName: String?,
@@ -94,7 +87,6 @@ class CatalogViewModel(
     // ============================================================
     // ПРЕДМЕТЫ — СОЗДАНИЕ
     // ============================================================
-
     suspend fun createItem(item: ItemEntity, imageBytes: ByteArray? = null) {
         // 🆕 v20.6.7: если есть байты и ещё нет imageUrl — проставляем локально,
         // чтобы фото было видно в списке/карточке сразу, не дожидаясь синка.
@@ -112,9 +104,7 @@ class CatalogViewModel(
             // в копии выше. Если imageUrl = null — тоже imageSynced = false.
             item
         }
-
         withContext(Dispatchers.IO) { db.itemDao().insertItem(inserted) }
-
         if (hasBytes) {
             try {
                 ImageUtils.saveImageLocally(appContext(), inserted.id, imageBytes!!)
@@ -122,9 +112,7 @@ class CatalogViewModel(
                 Logger.log(TAG, "createItem: saveImageLocally error: ${e.message}", e)
             }
         }
-
         OutboxLogger.itemChanged(db, inserted, OutboxEntity.ACTION_CREATE, currentUser)
-
         writeHistory(
             itemId = inserted.id,
             itemName = inserted.name,
@@ -132,15 +120,12 @@ class CatalogViewModel(
             oldValue = null,
             newValue = "${inserted.quantity} шт."
         )
-
         onContentsChanged()
     }
 
     suspend fun createItemsBatch(items: List<ItemEntity>, folderId: String?): Int {
         if (items.isEmpty()) return 0
-
         Logger.log(TAG, "createItemsBatch: ${items.size} items, folderId=$folderId")
-
         return try {
             // 🆕 v20.7.5: партия из чека/импорта — imageSynced по умолчанию
             // false (в ItemEntity defaultValue = false). Если у позиции есть
@@ -154,15 +139,12 @@ class CatalogViewModel(
                     imageSynced = false
                 )
             }
-
             withContext(Dispatchers.IO) {
                 db.itemDao().insertItems(prepared)
             }
-
             withContext(Dispatchers.IO) {
                 OutboxLogger.itemsBatchCreated(db, prepared, currentUser)
             }
-
             prepared.forEach { item ->
                 writeHistory(
                     itemId = item.id,
@@ -172,12 +154,9 @@ class CatalogViewModel(
                     newValue = "${item.quantity} шт."
                 )
             }
-
             Logger.log(TAG, "createItemsBatch: inserted ${prepared.size} items")
-
             onContentsChanged()
             prepared.size
-
         } catch (e: Exception) {
             Logger.log(TAG, "createItemsBatch error: ${e.message}", e)
             0
@@ -187,7 +166,6 @@ class CatalogViewModel(
     // ============================================================
     // ДЕТИ ПРЕДМЕТА
     // ============================================================
-
     suspend fun getChildrenCount(itemId: String): Pair<Int, Int> {
         return try {
             repository.countChildren(itemId)
@@ -200,7 +178,6 @@ class CatalogViewModel(
     suspend fun detachAllChildren(itemId: String): Int {
         return try {
             val count = repository.detachAllChildren(itemId)
-
             db.itemDao().getItemById(itemId)?.let { parent ->
                 val freshParent = db.itemDao().getItemById(itemId)
                 if (freshParent != null) {
@@ -214,7 +191,6 @@ class CatalogViewModel(
                     newValue = "Отвязано детей: $count"
                 )
             }
-
             Logger.log(TAG, "detachAllChildren: item=$itemId, count=$count")
             onContentsChanged()
             count
@@ -238,16 +214,13 @@ class CatalogViewModel(
             if (item == null) {
                 return false
             }
-
             val detached = repository.detachAllChildren(itemId)
             Logger.log(TAG, "detachAllChildrenAndDelete: detached $detached children from $itemId")
-
             val now = System.currentTimeMillis()
             db.itemDao().markItemDeleted(itemId, now, currentUser)
             db.itemDao().getItemById(itemId)?.let { fresh ->
                 OutboxLogger.itemChanged(db, fresh, OutboxEntity.ACTION_UPDATE, currentUser)
             }
-
             writeHistory(
                 itemId = itemId,
                 itemName = item.name,
@@ -255,7 +228,6 @@ class CatalogViewModel(
                 oldValue = "Было детей: $detached",
                 newValue = null
             )
-
             Logger.log(TAG, "detachAllChildrenAndDelete: parent $itemId tombstoned")
             onContentsChanged()
             true
@@ -271,16 +243,13 @@ class CatalogViewModel(
             if (item == null) {
                 return false
             }
-
             val detached = repository.detachAllChildren(itemId)
             Logger.log(TAG, "detachAllChildrenAndArchive: detached $detached children from $itemId")
-
             val now = System.currentTimeMillis()
             db.itemDao().archiveItem(itemId, reason, now, note)
             db.itemDao().getItemById(itemId)?.let { fresh ->
                 OutboxLogger.itemChanged(db, fresh, OutboxEntity.ACTION_UPDATE, currentUser)
             }
-
             writeHistory(
                 itemId = itemId,
                 itemName = item.name,
@@ -288,7 +257,6 @@ class CatalogViewModel(
                 oldValue = "В базе (отвязано детей: $detached)",
                 newValue = "В архиве (${getArchiveReasonText(reason)}${if (!note.isNullOrEmpty()) ": $note" else ""})"
             )
-
             Logger.log(TAG, "detachAllChildrenAndArchive: parent $itemId archived")
             onContentsChanged()
             true
@@ -298,7 +266,10 @@ class CatalogViewModel(
         }
     }
 
-    suspend fun getNestedContent(parentItemId: String): Pair<List<FolderEntity>, List<ItemEntity>> {
+    // ============================================================
+    // 🆕 v24.2.8: ВЛОЖЕННОЕ СОДЕРЖИМОЕ + СТАТИСТИКА
+    // ============================================================
+    suspend fun getNestedContent(parentItemId: String): NestedContentResult {
         return try {
             val folders = withContext(Dispatchers.IO) {
                 repository.getNestedFolders(parentItemId)
@@ -306,10 +277,13 @@ class CatalogViewModel(
             val items = withContext(Dispatchers.IO) {
                 repository.getNestedItems(parentItemId)
             }
-            Pair(folders, items)
+            val stats = withContext(Dispatchers.IO) {
+                repository.getNestedItemsStats(parentItemId)
+            }
+            NestedContentResult(folders, items, stats)
         } catch (e: Exception) {
             Logger.log(TAG, "Error getNestedContent: ${e.message}")
-            Pair(emptyList(), emptyList())
+            NestedContentResult(emptyList(), emptyList(), null)
         }
     }
 
@@ -323,7 +297,6 @@ class CatalogViewModel(
                 Logger.log(TAG, "createFolderInItem: parent item not found $parentItemId")
                 return null
             }
-
             val parentFolderId = parentItem.parentId
             val folder = withContext(Dispatchers.IO) {
                 repository.createFolderInItem(
@@ -333,9 +306,7 @@ class CatalogViewModel(
                     creator = currentUser
                 )
             }
-
             OutboxLogger.folderChanged(db, folder, OutboxEntity.ACTION_CREATE, currentUser)
-
             writeHistory(
                 itemId = parentItemId,
                 itemName = parentItem.name,
@@ -343,7 +314,6 @@ class CatalogViewModel(
                 oldValue = null,
                 newValue = "📁 $name"
             )
-
             Logger.log(TAG, "createFolderInItem: created folder ${folder.id} '${folder.name}' in item $parentItemId")
             onContentsChanged()
             folder.id
@@ -356,7 +326,6 @@ class CatalogViewModel(
     // ============================================================
     // ПАПКИ — ДЕТИ И ОТВЯЗКА
     // ============================================================
-
     suspend fun getFolderChildrenCount(folderId: String): Pair<Int, Int> {
         return try {
             val folderCount = withContext(Dispatchers.IO) {
@@ -367,7 +336,6 @@ class CatalogViewModel(
             }
             Pair(folderCount, itemCount)
         } catch (e: Exception) {
-            Logger.log(TAG, "Error getFolderChildrenCount: ${e.message}")
             Pair(0, 0)
         }
     }
@@ -378,35 +346,29 @@ class CatalogViewModel(
             if (folder == null) {
                 return 0
             }
-
             val subfolders = withContext(Dispatchers.IO) {
                 db.folderDao().getFoldersByParent(folderId)
             }
             val items = withContext(Dispatchers.IO) {
                 db.itemDao().getItemsByParent(folderId)
             }
-
             val now = System.currentTimeMillis()
-
             subfolders.forEach { sub ->
                 val updated = sub.copy(parentId = null, updatedAt = now)
                 withContext(Dispatchers.IO) { db.folderDao().updateFolder(updated) }
                 OutboxLogger.folderChanged(db, updated, OutboxEntity.ACTION_UPDATE, currentUser)
             }
-
             items.forEach { item ->
                 val updated = item.copy(parentId = null, updatedDate = now, updatedBy = currentUser)
                 updated.computeExpiryFields()
                 withContext(Dispatchers.IO) { db.itemDao().updateItem(updated) }
                 OutboxLogger.itemChanged(db, updated, OutboxEntity.ACTION_UPDATE, currentUser)
             }
-
             val total = subfolders.size + items.size
             Logger.log(
                 TAG,
                 "detachAllFolderChildren: folder=$folderId, subfolders=${subfolders.size}, items=${items.size}"
             )
-
             onContentsChanged()
             total
         } catch (e: Exception) {
@@ -426,7 +388,6 @@ class CatalogViewModel(
         }
         return try {
             detachAllFolderChildren(folderId)
-
             val folder = withContext(Dispatchers.IO) { db.folderDao().getFolderById(folderId) }
             if (folder != null) {
                 val now = System.currentTimeMillis()
@@ -434,7 +395,6 @@ class CatalogViewModel(
                 db.folderDao().getFolderById(folderId)?.let { fresh ->
                     OutboxLogger.folderChanged(db, fresh, OutboxEntity.ACTION_UPDATE, currentUser)
                 }
-
                 writeHistory(
                     itemId = folderId,
                     itemName = folder.name,
@@ -443,7 +403,6 @@ class CatalogViewModel(
                     newValue = null
                 )
             }
-
             onContentsChanged()
             true
         } catch (e: Exception) {
@@ -458,7 +417,6 @@ class CatalogViewModel(
             val foldersCount = children.first
             val itemsCount = children.second
             val total = foldersCount + itemsCount
-
             if (total == 0) null
             else buildString {
                 val item = db.itemDao().getItemById(itemId)
@@ -478,7 +436,6 @@ class CatalogViewModel(
     // ============================================================
     // ЗАЙМ
     // ============================================================
-
     suspend fun lendItem(itemId: String, personName: String, note: String? = null) {
         Logger.log(TAG, "lendItem: $itemId to $personName")
         try {
@@ -494,7 +451,6 @@ class CatalogViewModel(
                 )
                 db.itemDao().updateItem(updated)
                 OutboxLogger.itemChanged(db, updated, OutboxEntity.ACTION_UPDATE, currentUser)
-
                 writeHistory(
                     itemId = itemId,
                     itemName = item.name,
@@ -502,7 +458,6 @@ class CatalogViewModel(
                     oldValue = "В базе",
                     newValue = "Выдан: $personName${if (!note.isNullOrEmpty()) " ($note)" else ""}"
                 )
-
                 onContentsChanged()
             }
         } catch (e: Exception) {
@@ -526,7 +481,6 @@ class CatalogViewModel(
                 )
                 db.itemDao().updateItem(updated)
                 OutboxLogger.itemChanged(db, updated, OutboxEntity.ACTION_UPDATE, currentUser)
-
                 writeHistory(
                     itemId = itemId,
                     itemName = item.name,
@@ -534,7 +488,6 @@ class CatalogViewModel(
                     oldValue = "Выдан: ${item.lentTo}",
                     newValue = "Возвращён в базу"
                 )
-
                 onContentsChanged()
             }
         } catch (e: Exception) {
@@ -551,7 +504,6 @@ class CatalogViewModel(
     // ============================================================
     // АРХИВ
     // ============================================================
-
     suspend fun archiveItem(
         itemId: String,
         reason: String,
@@ -565,14 +517,12 @@ class CatalogViewModel(
                 onBlocked?.invoke(blockMsg)
                 return
             }
-
             val item = db.itemDao().getItemById(itemId)
             if (item != null) {
                 db.itemDao().archiveItem(itemId, reason, System.currentTimeMillis(), note)
                 db.itemDao().getItemById(itemId)?.let { fresh ->
                     OutboxLogger.itemChanged(db, fresh, OutboxEntity.ACTION_UPDATE, currentUser)
                 }
-
                 writeHistory(
                     itemId = itemId,
                     itemName = item.name,
@@ -580,7 +530,6 @@ class CatalogViewModel(
                     oldValue = "В базе",
                     newValue = "В архиве (${getArchiveReasonText(reason)}${if (!note.isNullOrEmpty()) ": $note" else ""})"
                 )
-
                 onContentsChanged()
             }
         } catch (e: Exception) {
@@ -595,11 +544,8 @@ class CatalogViewModel(
                 Logger.log(TAG, "unarchiveItem: item not found $itemId")
                 return
             }
-
             val originalId = item.originalId
-
             val safeParentId: String? = resolveSafeParentId(item.parentId)
-
             if (originalId == null) {
                 db.itemDao().unarchiveItem(itemId, System.currentTimeMillis())
                 val fresh = db.itemDao().getItemById(itemId)
@@ -610,7 +556,6 @@ class CatalogViewModel(
                 } else if (fresh != null) {
                     OutboxLogger.itemChanged(db, fresh, OutboxEntity.ACTION_UPDATE, currentUser)
                 }
-
                 writeHistory(
                     itemId = itemId,
                     itemName = item.name,
@@ -618,11 +563,9 @@ class CatalogViewModel(
                     oldValue = "В архиве",
                     newValue = "Вернули в базу"
                 )
-
                 Logger.log(TAG, "unarchiveItem: обычный возврат $itemId (parentId=$safeParentId)")
             } else {
                 val original = db.itemDao().getItemById(originalId)
-
                 if (original != null && !original.isArchived) {
                     val newQty = original.quantity + item.quantity
                     val updatedOriginal = original.copy(
@@ -633,7 +576,6 @@ class CatalogViewModel(
                     updatedOriginal.computeExpiryFields()
                     db.itemDao().updateItem(updatedOriginal)
                     OutboxLogger.itemChanged(db, updatedOriginal, OutboxEntity.ACTION_UPDATE, currentUser)
-
                     // ⚠️ Это НЕ пользовательское удаление — это внутренняя
                     // механика слияния частей при возврате из архива.
                     // Проверку canDelete здесь НЕ ставим.
@@ -642,7 +584,6 @@ class CatalogViewModel(
                     db.itemDao().getItemById(itemId)?.let { fresh ->
                         OutboxLogger.itemChanged(db, fresh, OutboxEntity.ACTION_UPDATE, currentUser)
                     }
-
                     writeHistory(
                         itemId = originalId,
                         itemName = original.name,
@@ -650,7 +591,6 @@ class CatalogViewModel(
                         oldValue = "${original.quantity} шт.",
                         newValue = "$newQty шт. (возвращено ${item.quantity})"
                     )
-
                     Logger.log(TAG, "unarchiveItem: часть возвращена в оригинал $originalId, qty=$newQty")
                 } else {
                     val restored = item.copy(
@@ -666,7 +606,6 @@ class CatalogViewModel(
                     restored.computeExpiryFields()
                     db.itemDao().updateItem(restored)
                     OutboxLogger.itemChanged(db, restored, OutboxEntity.ACTION_UPDATE, currentUser)
-
                     writeHistory(
                         itemId = itemId,
                         itemName = item.name,
@@ -674,11 +613,9 @@ class CatalogViewModel(
                         oldValue = "В архиве",
                         newValue = "Вернули в базу (оригинал не найден)"
                     )
-
                     Logger.log(TAG, "unarchiveItem: оригинал не найден, часть становится активной $itemId (parentId=$safeParentId)")
                 }
             }
-
             onContentsChanged()
         } catch (e: Exception) {
             Logger.log(TAG, "Error unarchiving item: ${e.message}", e)
@@ -707,7 +644,6 @@ class CatalogViewModel(
     // ============================================================
     // СПИСАНИЕ
     // ============================================================
-
     suspend fun writeOffItem(
         itemId: String,
         count: Int,
@@ -723,17 +659,14 @@ class CatalogViewModel(
                 Logger.log(TAG, "writeOffItem: item not found: $itemId")
                 return
             }
-
             if (count <= 0) {
                 Logger.log(TAG, "writeOffItem: count <= 0, ignoring")
                 return
             }
-
             if (count > item.quantity) {
                 Logger.log(TAG, "writeOffItem: count ($count) > quantity (${item.quantity}), ignoring")
                 return
             }
-
             val isFullWriteOff = (count == item.quantity)
             if (isFullWriteOff) {
                 val blockMsg = buildArchiveBlockMessage(itemId)
@@ -743,18 +676,14 @@ class CatalogViewModel(
                     return
                 }
             }
-
             val now = System.currentTimeMillis()
             val reasonKey = reason ?: "used_up"
-
             val oldParentId = item.parentId
-
             if (count == item.quantity) {
                 db.itemDao().archiveItem(itemId, reasonKey, now, note)
                 db.itemDao().getItemById(itemId)?.let { fresh ->
                     OutboxLogger.itemChanged(db, fresh, OutboxEntity.ACTION_UPDATE, currentUser)
                 }
-
                 writeHistory(
                     itemId = itemId,
                     itemName = item.name,
@@ -762,9 +691,7 @@ class CatalogViewModel(
                     oldValue = "${item.quantity} шт.",
                     newValue = "Списано всё → в архиве (${getArchiveReasonText(reasonKey)}${if (!note.isNullOrEmpty()) ": $note" else ""})"
                 )
-
                 Logger.log(TAG, "writeOffItem: fully written off → archived ($reasonKey)")
-
                 if (!oldParentId.isNullOrBlank()) {
                     val deleted = PurchaseFolderHelper.deletePurchaseFolderIfEmpty(
                         db = db,
@@ -775,11 +702,9 @@ class CatalogViewModel(
                         Logger.log(TAG, "writeOffItem: опустевшая папка покупки $oldParentId удалена")
                     }
                 }
-
                 onDone?.invoke(true)
             } else {
                 val newId = UUID.randomUUID().toString()
-
                 // 🆕 v20.7.5: копия для архива — imageSynced = false,
                 // потому что файл фото будет скопирован локально ниже,
                 // но на Диск ещё не залит. uploadUnsyncedImages подхватит.
@@ -798,12 +723,10 @@ class CatalogViewModel(
                     updatedBy = currentUser
                 )
                 archivedPart.computeExpiryFields()
-
                 withContext(Dispatchers.IO) {
                     db.itemDao().insertItem(archivedPart)
                 }
                 OutboxLogger.itemChanged(db, archivedPart, OutboxEntity.ACTION_CREATE, currentUser)
-
                 try {
                     val localFile = ImageUtils.getLocalImageFile(appContext(), item.id)
                     if (localFile != null && localFile.exists()) {
@@ -824,7 +747,6 @@ class CatalogViewModel(
                 } catch (e: Exception) {
                     Logger.log(TAG, "writeOffItem: failed to copy photo: ${e.message}")
                 }
-
                 val newQty = item.quantity - count
                 if (newQty == 0) {
                     // ⚠️ Внутренняя механика списания — canDelete НЕ проверяем.
@@ -832,7 +754,6 @@ class CatalogViewModel(
                     db.itemDao().getItemById(itemId)?.let { fresh ->
                         OutboxLogger.itemChanged(db, fresh, OutboxEntity.ACTION_UPDATE, currentUser)
                     }
-
                     writeHistory(
                         itemId = newId,
                         itemName = item.name,
@@ -840,7 +761,6 @@ class CatalogViewModel(
                         oldValue = "Отделено от «${item.name}»",
                         newValue = "Списано $count шт. (оригинал удалён, ${getArchiveReasonText(reasonKey)})"
                     )
-
                     Logger.log(TAG, "writeOffItem: partial → original tombstoned (qty was $count)")
                 } else {
                     val updatedOriginal = item.copy(
@@ -853,7 +773,6 @@ class CatalogViewModel(
                         db.itemDao().updateItem(updatedOriginal)
                     }
                     OutboxLogger.itemChanged(db, updatedOriginal, OutboxEntity.ACTION_UPDATE, currentUser)
-
                     writeHistory(
                         itemId = newId,
                         itemName = item.name,
@@ -861,7 +780,6 @@ class CatalogViewModel(
                         oldValue = "Отделено от «${item.name}»",
                         newValue = "Списано $count шт. (${getArchiveReasonText(reasonKey)}${if (!note.isNullOrEmpty()) ": $note" else ""})"
                     )
-
                     writeHistory(
                         itemId = itemId,
                         itemName = item.name,
@@ -869,13 +787,10 @@ class CatalogViewModel(
                         oldValue = "${item.quantity} шт.",
                         newValue = "$newQty шт. (списано $count)"
                     )
-
                     Logger.log(TAG, "writeOffItem: partial → new archive entry $newId ($count шт.), original=$newQty шт.")
                 }
-
                 onDone?.invoke(false)
             }
-
             onContentsChanged()
         } catch (e: Exception) {
             Logger.log(TAG, "Error writing off item: ${e.message}", e)
@@ -885,7 +800,6 @@ class CatalogViewModel(
     // ============================================================
     // РЕВИЗИЯ
     // ============================================================
-
     suspend fun markRevision(itemId: String) {
         Logger.log(TAG, "markRevision: itemId=$itemId")
         try {
@@ -894,7 +808,6 @@ class CatalogViewModel(
                 Logger.log(TAG, "markRevision: item not found: $itemId")
                 return
             }
-
             val now = System.currentTimeMillis()
             val updated = item.copy(
                 lastRevisionDate = now,
@@ -904,7 +817,6 @@ class CatalogViewModel(
             updated.computeExpiryFields()
             db.itemDao().updateItem(updated)
             OutboxLogger.itemChanged(db, updated, OutboxEntity.ACTION_UPDATE, currentUser)
-
             writeHistory(
                 itemId = itemId,
                 itemName = item.name,
@@ -912,9 +824,7 @@ class CatalogViewModel(
                 oldValue = item.lastRevisionDate?.let { formatDateShort(it) } ?: "не проводилась",
                 newValue = formatDateShort(now)
             )
-
             Logger.log(TAG, "markRevision: done for $itemId")
-
             onContentsChanged()
         } catch (e: Exception) {
             Logger.log(TAG, "Error marking revision: ${e.message}", e)
@@ -924,7 +834,6 @@ class CatalogViewModel(
     // ============================================================
     // РАЗДЕЛЕНИЕ И ПЕРЕМЕЩЕНИЕ
     // ============================================================
-
     suspend fun splitAndMoveItem(
         itemId: String,
         count: Int,
@@ -934,7 +843,7 @@ class CatalogViewModel(
         Logger.log(
             TAG,
             "splitAndMoveItem: itemId=$itemId, count=$count, " +
-                "newParentId=$newParentId, newParentItemId=$newParentItemId"
+            "newParentId=$newParentId, newParentItemId=$newParentItemId"
         )
         try {
             val item = db.itemDao().getItemById(itemId)
@@ -942,25 +851,21 @@ class CatalogViewModel(
                 Logger.log(TAG, "splitAndMoveItem: item not found: $itemId")
                 return
             }
-
             if (count <= 0) {
                 Logger.log(TAG, "splitAndMoveItem: count <= 0, ignoring")
                 return
             }
-
             if (count >= item.quantity) {
                 Logger.log(TAG, "splitAndMoveItem: count >= quantity → full move")
                 moveItem(itemId, newParentId, newParentItemId)
                 return
             }
-
             val resolvedParentId: String? = if (newParentItemId != null) {
                 val targetItem = db.itemDao().getItemById(newParentItemId)
                 targetItem?.parentId
             } else {
                 newParentId
             }
-
             if (newParentItemId != null && isItemDescendantOf(newParentItemId, itemId)) {
                 Logger.log(TAG, "splitAndMoveItem: CYCLE detected (item=$itemId → item=$newParentItemId), aborting")
                 withContext(Dispatchers.Main) {
@@ -972,11 +877,9 @@ class CatalogViewModel(
                 }
                 return
             }
-
             val ctx = appContext()
             val now = System.currentTimeMillis()
             val newId = UUID.randomUUID().toString()
-
             // 🆕 v20.7.5: новая копия — imageSynced = false по умолчанию
             // (если файл фото будет скопирован ниже — он не залит на Диск).
             // Если у исходного imageSynced = true и фото НЕ копируется
@@ -996,12 +899,10 @@ class CatalogViewModel(
                 updatedBy = currentUser
             )
             copy.computeExpiryFields()
-
             withContext(Dispatchers.IO) {
                 db.itemDao().insertItem(copy)
             }
             OutboxLogger.itemChanged(db, copy, OutboxEntity.ACTION_CREATE, currentUser)
-
             try {
                 val localFile = ImageUtils.getLocalImageFile(ctx, item.id)
                 if (localFile != null && localFile.exists()) {
@@ -1020,7 +921,6 @@ class CatalogViewModel(
             } catch (e: Exception) {
                 Logger.log(TAG, "splitAndMoveItem: failed to copy photo: ${e.message}")
             }
-
             val newQty = item.quantity - count
             val updated = item.copy(
                 quantity = newQty,
@@ -1032,9 +932,7 @@ class CatalogViewModel(
                 db.itemDao().updateItem(updated)
             }
             OutboxLogger.itemChanged(db, updated, OutboxEntity.ACTION_UPDATE, currentUser)
-
             val placeName = resolvePlaceName(resolvedParentId, newParentItemId)
-
             writeHistory(
                 itemId = newId,
                 itemName = item.name,
@@ -1042,7 +940,6 @@ class CatalogViewModel(
                 oldValue = "Отделено от «${item.name}»",
                 newValue = "$count шт. → $placeName"
             )
-
             writeHistory(
                 itemId = itemId,
                 itemName = item.name,
@@ -1050,9 +947,7 @@ class CatalogViewModel(
                 oldValue = "${item.quantity} шт.",
                 newValue = "$newQty шт. (отделено $count → $placeName)"
             )
-
             Logger.log(TAG, "splitAndMoveItem: done. new=$newId ($count шт.), original=$newQty шт.")
-
             onContentsChanged()
         } catch (e: Exception) {
             Logger.log(TAG, "Error in splitAndMoveItem: ${e.message}", e)
@@ -1084,7 +979,6 @@ class CatalogViewModel(
     // ============================================================
     // КОПИРОВАНИЕ
     // ============================================================
-
     suspend fun copyItem(itemId: String) {
         try {
             val item = db.itemDao().getItemById(itemId)
@@ -1099,7 +993,6 @@ class CatalogViewModel(
                     updatedDate = System.currentTimeMillis()
                 )
                 db.itemDao().insertItem(copy)
-
                 val ctx = appContext()
                 val localFile = ImageUtils.getLocalImageFile(ctx, item.id)
                 if (localFile != null && localFile.exists()) {
@@ -1115,9 +1008,7 @@ class CatalogViewModel(
                         db.itemDao().updateItem(copyWithUrl)
                     }
                 }
-
                 OutboxLogger.itemChanged(db, copy, OutboxEntity.ACTION_CREATE, currentUser)
-
                 writeHistory(
                     itemId = copy.id,
                     itemName = copy.name,
@@ -1125,7 +1016,6 @@ class CatalogViewModel(
                     oldValue = "Копия «${item.name}»",
                     newValue = "${copy.quantity} шт."
                 )
-
                 onContentsChanged()
             }
         } catch (e: Exception) {
@@ -1136,7 +1026,6 @@ class CatalogViewModel(
     // ============================================================
     // ПАПКИ — CRUD
     // ============================================================
-
     suspend fun createFolder(name: String) {
         val parentId = currentFolderIdProvider()
         // 🆕 v20.7.5: iconSynced = false по умолчанию (иконки ещё нет).
@@ -1150,10 +1039,8 @@ class CatalogViewModel(
             path = name,
             iconSynced = false
         )
-
         withContext(Dispatchers.IO) { db.folderDao().insertFolder(folder) }
         OutboxLogger.folderChanged(db, folder, OutboxEntity.ACTION_CREATE, currentUser)
-
         writeHistory(
             itemId = folder.id,
             itemName = folder.name,
@@ -1161,7 +1048,6 @@ class CatalogViewModel(
             oldValue = null,
             newValue = "📁 $name"
         )
-
         onContentsChanged()
     }
 
@@ -1184,7 +1070,6 @@ class CatalogViewModel(
                 val updated = folder.copy(name = newName, updatedAt = System.currentTimeMillis())
                 db.folderDao().updateFolder(updated)
                 OutboxLogger.folderChanged(db, updated, OutboxEntity.ACTION_UPDATE, currentUser)
-
                 writeHistory(
                     itemId = folderId,
                     itemName = newName,
@@ -1192,7 +1077,6 @@ class CatalogViewModel(
                     oldValue = oldName,
                     newValue = newName
                 )
-
                 onContentsChanged()
             }
         } catch (e: Exception) {
@@ -1221,7 +1105,6 @@ class CatalogViewModel(
         }
         try {
             val folder = db.folderDao().getFolderById(folderId)
-
             if (folder?.isSystem == true) {
                 Logger.log(TAG, "deleteFolder: BLOCKED for system folder $folderId")
                 withContext(Dispatchers.Main) {
@@ -1233,11 +1116,9 @@ class CatalogViewModel(
                 }
                 return
             }
-
             val folderName = folder?.name
             val isPurchaseSubfolder = folder?.parentId == FolderEntity.SYSTEM_ID_PURCHASES
             val now = System.currentTimeMillis()
-
             if (isPurchaseSubfolder) {
                 val moved = db.itemDao().moveAllItemsToFolder(
                     folderId = folderId,
@@ -1248,21 +1129,17 @@ class CatalogViewModel(
                     TAG,
                     "deleteFolder: purchase subfolder $folderId → moved $moved items to ShoppingList root"
                 )
-
                 db.folderDao().moveSubfoldersToRoot(folderId)
-
                 val movedItems = db.itemDao().getItemsByParentRaw(FolderEntity.SYSTEM_ID_SHOPPING_LIST)
                 movedItems.forEach { item ->
                     if (item.updatedDate == now) {
                         OutboxLogger.itemChanged(db, item, OutboxEntity.ACTION_UPDATE, currentUser)
                     }
                 }
-
                 db.folderDao().markFolderDeleted(folderId, now, currentUser)
                 db.folderDao().getFolderById(folderId)?.let { fresh ->
                     OutboxLogger.folderChanged(db, fresh, OutboxEntity.ACTION_UPDATE, currentUser)
                 }
-
                 writeHistory(
                     itemId = folderId,
                     itemName = folderName,
@@ -1273,14 +1150,11 @@ class CatalogViewModel(
             } else {
                 db.itemDao().moveItemsToRoot(folderId)
                 db.folderDao().moveSubfoldersToRoot(folderId)
-
                 Logger.log(TAG, "deleteFolder: moved items/subfolders to root, folderId=$folderId")
-
                 db.folderDao().markFolderDeleted(folderId, now, currentUser)
                 db.folderDao().getFolderById(folderId)?.let { fresh ->
                     OutboxLogger.folderChanged(db, fresh, OutboxEntity.ACTION_UPDATE, currentUser)
                 }
-
                 writeHistory(
                     itemId = folderId,
                     itemName = folderName,
@@ -1289,7 +1163,6 @@ class CatalogViewModel(
                     newValue = null
                 )
             }
-
             onContentsChanged()
         } catch (e: Exception) {
             Logger.log(TAG, "Error deleting folder: ${e.message}")
@@ -1299,7 +1172,6 @@ class CatalogViewModel(
     // ============================================================
     // ПЕРЕМЕЩЕНИЯ
     // ============================================================
-
     suspend fun isFolderDescendantOf(folderId: String, potentialAncestorId: String): Boolean {
         if (folderId == potentialAncestorId) return true
         var currentId: String? = potentialAncestorId
@@ -1341,7 +1213,6 @@ class CatalogViewModel(
                 Logger.log(TAG, "moveFolder: folder not found $folderId")
                 return
             }
-
             if (folder.isSystem) {
                 Logger.log(TAG, "moveFolder: BLOCKED for system folder $folderId")
                 withContext(Dispatchers.Main) {
@@ -1353,7 +1224,6 @@ class CatalogViewModel(
                 }
                 return
             }
-
             if (newParentItemId == null && newParentId != null) {
                 if (isFolderDescendantOf(folderId, newParentId)) {
                     Logger.log(TAG, "moveFolder: CYCLE (folder→folder), aborting")
@@ -1367,7 +1237,6 @@ class CatalogViewModel(
                     return
                 }
             }
-
             if (newParentItemId != null) {
                 val ancestorItems = collectAncestorItemIdsForFolder(folderId)
                 if (newParentItemId in ancestorItems) {
@@ -1382,13 +1251,11 @@ class CatalogViewModel(
                     return
                 }
             }
-
             val resolvedParentId: String? = if (newParentItemId != null) {
                 db.itemDao().getItemById(newParentItemId)?.parentId
             } else {
                 newParentId
             }
-
             val updated = folder.copy(
                 parentId = resolvedParentId,
                 parentItemId = newParentItemId,
@@ -1396,7 +1263,6 @@ class CatalogViewModel(
             )
             db.folderDao().updateFolder(updated)
             OutboxLogger.folderChanged(db, updated, OutboxEntity.ACTION_UPDATE, currentUser)
-
             val placeName = resolvePlaceName(resolvedParentId, newParentItemId)
             writeHistory(
                 itemId = folderId,
@@ -1405,7 +1271,6 @@ class CatalogViewModel(
                 oldValue = null,
                 newValue = "📁 ${folder.name} → $placeName"
             )
-
             onContentsChanged()
         } catch (e: Exception) {
             Logger.log(TAG, "Error moving folder: ${e.message}")
@@ -1416,11 +1281,9 @@ class CatalogViewModel(
         val result = mutableSetOf<String>()
         var currentFolderId: String? = folderId
         var depth = 0
-
         while (currentFolderId != null && depth < 50) {
             depth++
             val folder = db.folderDao().getFolderById(currentFolderId) ?: break
-
             if (folder.parentItemId != null) {
                 result.add(folder.parentItemId)
                 var itemId: String? = folder.parentItemId
@@ -1436,7 +1299,6 @@ class CatalogViewModel(
                 currentFolderId = folder.parentId
             }
         }
-
         return result
     }
 
@@ -1455,7 +1317,6 @@ class CatalogViewModel(
                 Logger.log(TAG, "moveItem: item not found $itemId")
                 return
             }
-
             if (newParentItemId != null) {
                 if (isItemDescendantOf(newParentItemId, itemId)) {
                     Logger.log(TAG, "moveItem: CYCLE detected (item=$itemId → item=$newParentItemId), aborting")
@@ -1469,13 +1330,11 @@ class CatalogViewModel(
                     return
                 }
             }
-
             val resolvedParentId: String? = if (newParentItemId != null) {
                 db.itemDao().getItemById(newParentItemId)?.parentId
             } else {
                 newParentId
             }
-
             val updated = item.copy(
                 parentId = resolvedParentId,
                 parentItemId = newParentItemId,
@@ -1485,7 +1344,6 @@ class CatalogViewModel(
             updated.computeExpiryFields()
             db.itemDao().updateItem(updated)
             OutboxLogger.itemChanged(db, updated, OutboxEntity.ACTION_UPDATE, currentUser)
-
             val placeName = resolvePlaceName(resolvedParentId, newParentItemId)
             writeHistory(
                 itemId = itemId,
@@ -1494,7 +1352,6 @@ class CatalogViewModel(
                 oldValue = "Из предыдущего места",
                 newValue = "$placeName"
             )
-
             onContentsChanged()
         } catch (e: Exception) {
             Logger.log(TAG, "Error moving item: ${e.message}")
@@ -1504,14 +1361,12 @@ class CatalogViewModel(
     // ============================================================
     // ОБНОВЛЕНИЕ ПРЕДМЕТА
     // ============================================================
-
     suspend fun updateItemQuantity(itemId: String, newQty: Int) {
         try {
             val item = db.itemDao().getItemById(itemId)
             if (item != null) {
                 val oldQty = item.quantity
                 if (oldQty == newQty) return
-
                 val updated = item.copy(
                     quantity = newQty,
                     updatedDate = System.currentTimeMillis(),
@@ -1520,7 +1375,6 @@ class CatalogViewModel(
                 updated.computeExpiryFields()
                 db.itemDao().updateItem(updated)
                 OutboxLogger.itemChanged(db, updated, OutboxEntity.ACTION_UPDATE, currentUser)
-
                 writeHistory(
                     itemId = itemId,
                     itemName = item.name,
@@ -1528,7 +1382,6 @@ class CatalogViewModel(
                     oldValue = "$oldQty шт.",
                     newValue = "$newQty шт."
                 )
-
                 onContentsChanged()
             }
         } catch (e: Exception) {
@@ -1543,7 +1396,6 @@ class CatalogViewModel(
                 Logger.log(TAG, "updateItemFull: item not found ${item.id}")
                 return
             }
-
             val updated = item.copy(
                 updatedDate = System.currentTimeMillis(),
                 updatedBy = currentUser
@@ -1551,7 +1403,6 @@ class CatalogViewModel(
             updated.computeExpiryFields()
             db.itemDao().updateItem(updated)
             OutboxLogger.itemChanged(db, updated, OutboxEntity.ACTION_UPDATE, currentUser)
-
             val diffs = buildDiff(old, updated)
             if (diffs.isNotEmpty()) {
                 writeHistory(
@@ -1562,7 +1413,6 @@ class CatalogViewModel(
                     newValue = diffs.joinToString("\n")
                 )
             }
-
             onContentsChanged()
         } catch (e: Exception) {
             Logger.log(TAG, "Error updating item: ${e.message}")
@@ -1571,7 +1421,6 @@ class CatalogViewModel(
 
     fun buildDiff(old: ItemEntity, new: ItemEntity): List<String> {
         val diffs = mutableListOf<String>()
-
         if (old.name != new.name) {
             diffs.add("Название: «${old.name}» → «${new.name}»")
         }
@@ -1601,7 +1450,6 @@ class CatalogViewModel(
             val newDesc = if (new.description.isNullOrEmpty()) "—" else "«${truncate(new.description!!, 60)}»"
             diffs.add("Описание: $oldDesc → $newDesc")
         }
-
         return diffs
     }
 
@@ -1639,7 +1487,6 @@ class CatalogViewModel(
     // ============================================================
     // УДАЛЕНИЕ (TOMBSTONE, №10 v19)
     // ============================================================
-
     /**
      * 🆕 v20.3.9: запрещено для не-Алексея.
      */
@@ -1657,7 +1504,6 @@ class CatalogViewModel(
                 db.itemDao().getItemById(itemId)?.let { fresh ->
                     OutboxLogger.itemChanged(db, fresh, OutboxEntity.ACTION_UPDATE, currentUser)
                 }
-
                 writeHistory(
                     itemId = itemId,
                     itemName = item.name,
@@ -1665,7 +1511,6 @@ class CatalogViewModel(
                     oldValue = "${item.quantity} шт.",
                     newValue = null
                 )
-
                 onContentsChanged()
             }
         } catch (e: Exception) {
@@ -1690,26 +1535,22 @@ class CatalogViewModel(
         try {
             val children = repository.countChildren(itemId)
             val total = children.first + children.second
-
             if (total > 0) {
                 val msg = "Нельзя удалить: вложенных ${children.first} папок, ${children.second} предметов"
                 Logger.log(TAG, "deleteItemSafely: BLOCKED for $itemId — $msg")
                 onError(msg)
                 return
             }
-
             val item = db.itemDao().getItemById(itemId)
             if (item == null) {
                 onError("Предмет не найден")
                 return
             }
-
             val now = System.currentTimeMillis()
             db.itemDao().markItemDeleted(itemId, now, currentUser)
             db.itemDao().getItemById(itemId)?.let { fresh ->
                 OutboxLogger.itemChanged(db, fresh, OutboxEntity.ACTION_UPDATE, currentUser)
             }
-
             writeHistory(
                 itemId = itemId,
                 itemName = item.name,
@@ -1717,7 +1558,6 @@ class CatalogViewModel(
                 oldValue = "${item.quantity} шт.",
                 newValue = null
             )
-
             Logger.log(TAG, "deleteItemSafely: tombstone set for $itemId")
             onSuccess()
             onContentsChanged()
@@ -1748,7 +1588,6 @@ class CatalogViewModel(
                 onError("Системную папку нельзя удалить")
                 return
             }
-
             val folderCount = withContext(Dispatchers.IO) {
                 db.folderDao().getSubfolderCountInFolder(folderId)
             }
@@ -1756,25 +1595,21 @@ class CatalogViewModel(
                 db.folderDao().getItemCountInFolder(folderId)
             }
             val total = folderCount + itemCount
-
             if (total > 0) {
                 val msg = "Нельзя удалить: внутри $folderCount подпапок, $itemCount предметов"
                 Logger.log(TAG, "deleteFolderSafely: BLOCKED for $folderId — $msg")
                 onError(msg)
                 return
             }
-
             if (folder == null) {
                 onError("Папка не найдена")
                 return
             }
-
             val now = System.currentTimeMillis()
             db.folderDao().markFolderDeleted(folderId, now, currentUser)
             db.folderDao().getFolderById(folderId)?.let { fresh ->
                 OutboxLogger.folderChanged(db, fresh, OutboxEntity.ACTION_UPDATE, currentUser)
             }
-
             writeHistory(
                 itemId = folderId,
                 itemName = folder.name,
@@ -1782,7 +1617,6 @@ class CatalogViewModel(
                 oldValue = "Папка",
                 newValue = null
             )
-
             Logger.log(TAG, "deleteFolderSafely: tombstone set for $folderId")
             onSuccess()
             onContentsChanged()
@@ -1792,3 +1626,17 @@ class CatalogViewModel(
         }
     }
 }
+
+// ============================================================
+// 🆕 v24.2.8 (14.12.2026): РЕЗУЛЬТАТ ЗАПРОСА ВЛОЖЕННОГО СОДЕРЖИМОГО
+// ============================================================
+/**
+ * Контейнер для результата запроса вложенного содержимого предмета.
+ * Включает в себя список папок, список предметов и агрегированную
+ * статистику по всем вложениям (на любую глубину).
+ */
+data class NestedContentResult(
+    val folders: List<FolderEntity>,
+    val items: List<ItemEntity>,
+    val stats: NestedItemsStats?
+)
