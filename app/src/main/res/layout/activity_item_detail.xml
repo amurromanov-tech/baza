@@ -930,18 +930,33 @@
                 android:layout_height="wrap_content">
 
                 <LinearLayout
-                    android:id="@+id/contentNestedExpandable"
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:orientation="vertical"
-                    android:padding="8dp">
-
-                    <!-- Контейнер для вложенных элементов (папки + предметы) -->
-                    <LinearLayout
-                        android:id="@+id/nestedContainer"
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:orientation="vertical" />
+    android:id="@+id/contentNestedExpandable"
+    android:layout_width="match_parent"
+    android:layout_height="wrap_content"
+    android:orientation="vertical"
+    android:padding="8dp">
+    
+    <!-- 🆕 v24.2.8 (14.12.2026): строка со статистикой вложений -->
+    <TextView
+        android:id="@+id/tvNestedStats"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:textSize="14sp"
+        android:textColor="?android:attr/textColorSecondary"
+        android:paddingStart="8dp"
+        android:paddingEnd="8dp"
+        android:paddingTop="4dp"
+        android:paddingBottom="8dp"
+        android:visibility="gone"
+        tools:text="📦 Вложения: 12 шт. | 💰 Стоимость: 5 430 ₽"
+        tools:visibility="visible" />
+    
+    <!-- Контейнер для вложенных элементов (папки + предметы) -->
+    <LinearLayout
+        android:id="@+id/nestedContainer"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:orientation="vertical" />
 
                     <!-- Placeholder «Нет вложенных» -->
                     <TextView
