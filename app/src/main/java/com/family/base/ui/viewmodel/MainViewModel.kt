@@ -9,6 +9,7 @@ import com.family.base.BaseApplication
 import com.family.base.data.TokenStorage
 import com.family.base.data.local.AppDatabase
 import com.family.base.data.local.entity.*
+import com.family.base.data.local.dao.NestedItemsStats
 import com.family.base.data.repository.CatalogRepository
 import com.family.base.data.repository.FileManagerRepository
 import com.family.base.data.repository.GalleryRepository
@@ -37,14 +38,14 @@ data class SyncProgress(
 )
 
 class MainViewModel(application: Application) : AndroidViewModel(application) {
-    
+
     private val _searchQuery = MutableLiveData<String?>(null)
     val searchQueryLiveData: LiveData<String?> = _searchQuery
-    
+
     private val db = AppDatabase.getInstance(application)
     private val repository = CatalogRepository(db)
     private val taskRepository = TaskRepository(application.applicationContext, db)
-    
+
     /**
      * 🆕 v20.4.9: репозиторий галереи.
      * Используется только для ensureGalleryFolder — создание системной
@@ -52,7 +53,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
      * GalleryViewModel (у него свой экземпляр GalleryRepository).
      */
     private val galleryRepository = GalleryRepository(db)
-    
+
     /**
      * 🆕 v21.1.0: репозиторий рецептов.
      * Используется для ensureRecipesFolders — идемпотентное создание
@@ -65,7 +66,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         db = db,
         appContext = application.applicationContext
     )
-    
+
     /**
      * 🆕 v23.4.9: репозиторий файлового менеджера.
      * Используется только для ensureFileManagerFolder — создание
@@ -74,13 +75,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
      * экземпляр FileManagerRepository).
      */
     private val fileManagerRepository = FileManagerRepository(db)
-    
+
     private val tokenStorage = TokenStorage(application)
     private val lockDao = db.lockDao()
     private val syncInfoDao = db.syncInfoDao()
     private val settingsDao = db.settingsDao()
     private val historyViewModel = HistoryViewModel(db) { currentUser }
-    
+
     private val catalogViewModel: CatalogViewModel by lazy {
         CatalogViewModel(
             db = db,
@@ -92,7 +93,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             onContentsChanged = { loadContents() }
         )
     }
-    
+
     private val syncViewModel: SyncViewModel by lazy {
         SyncViewModel(
             db = db,
@@ -111,28 +112,27 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }
         )
     }
-    
+
     val currentEntries = MutableLiveData<List<Any>>()
     val currentPath = MutableLiveData<String>()
     val syncStatus = MutableLiveData<SyncStatus>(SyncStatus.SYNCED)
     val syncResultMessage = MutableLiveData<String?>()
     val syncProgress = MutableLiveData<SyncProgress?>(null)
-    
+
     private var currentFolderId: String? = null
-    
+
     private val currentUser: String
         get() = tokenStorage.getCurrentUser()
             ?: tokenStorage.getUserDisplayName()
             ?: "Пользователь"
-    
+
     private val currentUserDisplayName: String
         get() = tokenStorage.getUserDisplayName() ?: "User"
-    
+
     private val TAG = "MainViewModel"
-    
     private var allItems: List<ItemEntity> = emptyList()
     private var searchQuery: String? = null
-    
+
     private companion object {
         const val PREFS_SORT_ORDER = "sort_order"
         const val SORT_BY_NAME = "По имени"
@@ -140,28 +140,26 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         const val SORT_BY_PRICE = "По цене"
         const val SORT_BY_ADDED = "По дате добавления"
     }
-    
+
     init {
         Logger.log(TAG, "MainViewModel initialized")
         viewModelScope.launch {
             checkFirstLaunch()
         }
     }
-    
+
     fun getCurrentFolderId(): String? = currentFolderId
-    
+
     // ============================================================
     // ИСТОРИЯ (делегат HistoryViewModel)
     // ============================================================
-    
     private suspend fun migrateOldHistoryEntries() {
         historyViewModel.migrateOldHistoryEntries()
     }
-    
+
     // ============================================================
     // СТАРТОВАЯ ИНИЦИАЛИЗАЦИЯ
     // ============================================================
-    
     private suspend fun checkFirstLaunch() {
         try {
             val settings = settingsDao.getSettings()
@@ -174,14 +172,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         } catch (e: Exception) {
             Logger.log(TAG, "Error checking first launch: ${e.message}")
         }
-        
+
         try {
             taskRepository.ensureSystemFolder(currentUser)
             Logger.log(TAG, "checkFirstLaunch: system folder 'home_tasks' ensured")
         } catch (e: Exception) {
             Logger.log(TAG, "Error ensuring system folder: ${e.message}")
         }
-        
+
         // ============================================================
         // 🆕 v20.4.9: системная папка «🖼️ Галерея».
         // ============================================================
@@ -191,7 +189,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         } catch (e: Exception) {
             Logger.log(TAG, "Error ensuring gallery folder: ${e.message}")
         }
-        
+
         // ============================================================
         // 🆕 v21.1.0: системные папки «Рецепты».
         // ============================================================
@@ -205,7 +203,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         } catch (e: Exception) {
             Logger.log(TAG, "Error ensuring recipes folders: ${e.message}")
         }
-        
+
         // ============================================================
         // 🆕 v23.4.9: системная папка «📁 Файловый менеджер».
         // Создаётся рядом с «🖼️ Галерея» и «🍳 Рецепты» — один раз
@@ -219,7 +217,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         } catch (e: Exception) {
             Logger.log(TAG, "Error ensuring file manager folder: ${e.message}")
         }
-        
+
         try {
             val allFoldersCount = db.folderDao().getAllFolders().size
             val orphans = db.itemDao().getOrphanItems()
@@ -235,7 +233,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         } catch (e: Exception) {
             Logger.log(TAG, "Error fixing orphan items: ${e.message}")
         }
-        
+
         try {
             val orphanNestedItems = db.itemDao().getOrphanNestedItems()
             if (orphanNestedItems.isNotEmpty()) {
@@ -248,7 +246,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         } catch (e: Exception) {
             Logger.log(TAG, "Error fixing orphan nested items: ${e.message}")
         }
-        
+
         try {
             val orphanNestedFolders = db.folderDao().getOrphanNestedFolders()
             if (orphanNestedFolders.isNotEmpty()) {
@@ -261,25 +259,25 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         } catch (e: Exception) {
             Logger.log(TAG, "Error fixing orphan nested folders: ${e.message}")
         }
-        
+
         try {
-            
+            fixOldImageUrls()
         } catch (e: Exception) {
             Logger.log(TAG, "Error fixing old imageUrls: ${e.message}")
         }
-        
+
         try {
             fixOldFolderIconUrls()
         } catch (e: Exception) {
             Logger.log(TAG, "Error fixing old folder iconUrls: ${e.message}")
         }
-        
+
         try {
             migrateOldHistoryEntries()
         } catch (e: Exception) {
             Logger.log(TAG, "Error migrating old history entries: ${e.message}", e)
         }
-        
+
         try {
             val lm = syncInfoDao.getLastModified()
             if (lm >= 9999999999999L) {
@@ -292,33 +290,33 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             Logger.log(TAG, "Error resetting last_modified: ${e.message}")
         }
     }
-    
+
     private suspend fun fixOldImageUrls() {
-    val appContext = getApplication<Application>().applicationContext
-    val allItems = db.itemDao().getAllItemsWithImageUrl()
-    var fixedCount = 0
-    for (item in allItems) {
-        val expected = "images/${item.id}.jpg"
-        val current = item.imageUrl ?: continue
-        if (current == expected) continue
-        val localFile = ImageUtils.getLocalImageFile(appContext, item.id)
-        if (localFile != null && localFile.exists()) {
-            db.itemDao().clearImageUrl(item.id)
-            fixedCount++
-            Logger.log(TAG, "Cleared bad imageUrl for item '${item.name}' (was: $current, local file exists)")
-        } else {
-            // 🆕 v24.1.16 (10.12.2026): FIX бага "битого" imageUrl.
-            // Если imageUrl "битый" (не соответствует формату "images/<id>.jpg")
-            // И локального файла нет — очищаем imageUrl, чтобы не логировать
-            // эту запись при каждом старте приложения.
-            db.itemDao().clearImageUrl(item.id)
-            fixedCount++
-            Logger.log(TAG, "Cleared bad imageUrl for item '${item.name}' (was: $current, no local file)")
+        val appContext = getApplication<Application>().applicationContext
+        val allItems = db.itemDao().getAllItemsWithImageUrl()
+        var fixedCount = 0
+        for (item in allItems) {
+            val expected = "images/${item.id}.jpg"
+            val current = item.imageUrl ?: continue
+            if (current == expected) continue
+            val localFile = ImageUtils.getLocalImageFile(appContext, item.id)
+            if (localFile != null && localFile.exists()) {
+                db.itemDao().clearImageUrl(item.id)
+                fixedCount++
+                Logger.log(TAG, "Cleared bad imageUrl for item '${item.name}' (was: $current, local file exists)")
+            } else {
+                // 🆕 v24.1.16 (10.12.2026): FIX бага "битого" imageUrl.
+                // Если imageUrl "битый" (не соответствует формату "images/<id>.jpg")
+                // И локального файла нет — очищаем imageUrl, чтобы не логировать
+                // эту запись при каждом старте приложения.
+                db.itemDao().clearImageUrl(item.id)
+                fixedCount++
+                Logger.log(TAG, "Cleared bad imageUrl for item '${item.name}' (was: $current, no local file)")
+            }
         }
+        Logger.log(TAG, "Fixed $fixedCount bad imageUrls")
     }
-    Logger.log(TAG, "Fixed $fixedCount bad imageUrls")
-}
-    
+
     private suspend fun fixOldFolderIconUrls() {
         val appContext = getApplication<Application>().applicationContext
         val allFolders = db.folderDao().getAllFolders()
@@ -337,23 +335,22 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
         Logger.log(TAG, "Fixed $fixedCount bad folder iconUrls")
     }
-    
+
     // ============================================================
     // НАВИГАЦИЯ
     // ============================================================
-    
     fun navigateToFolder(folderId: String?) {
         currentFolderId = folderId
         loadContents()
         viewModelScope.launch { updateCurrentPath() }
     }
-    
+
     fun navigateToRoot() {
         currentFolderId = null
         loadContents()
         viewModelScope.launch { updateCurrentPath() }
     }
-    
+
     fun navigateUp() {
         viewModelScope.launch {
             try {
@@ -368,11 +365,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }
         }
     }
-    
+
     // ============================================================
     // ЗАГРУЗКА СОДЕРЖИМОГО С СОРТИРОВКОЙ
     // ============================================================
-    
     fun loadContents() {
         viewModelScope.launch {
             try {
@@ -381,7 +377,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     val folders = repository.getFolders(currentFolderId)
                     val allItemsFromDb = db.itemDao().getAllItems()
                     allItems = allItemsFromDb
-                    
+
                     if (!searchQuery.isNullOrEmpty()) {
                         val q = searchQuery!!
                         val foundItems = allItemsFromDb
@@ -390,24 +386,23 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         entries.addAll(foundItems)
                         return@withContext
                     }
-                    
+
                     val itemsAtLevel = repository.getItems(currentFolderId)
                     val itemsWithChildrenIds: Set<String> =
                         db.itemDao().getItemIdsWithChildren().toSet()
-                    
                     val (itemsWithChildren, itemsWithoutChildren) =
                         itemsAtLevel.partition { it.id in itemsWithChildrenIds }
-                    
+
                     val topBlock = mutableListOf<Any>()
                     topBlock.addAll(folders.sortedBy { it.name.lowercase() })
                     topBlock.addAll(itemsWithChildren.sortedBy { it.name.lowercase() })
-                    
+
                     val sortOrder = readSortOrder()
                     val bottomBlock = sortItems(itemsWithoutChildren, sortOrder)
-                    
+
                     entries.addAll(topBlock)
                     entries.addAll(bottomBlock)
-                    
+
                     // 🆕 v23.4.9: «Файловый менеджер» всегда последним в корне.
                     // Пользователь хочет, чтобы эта системная папка была «прижата»
                     // к самому низу списка — даже если добавятся новые папки.
@@ -427,7 +422,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                             )
                         }
                     }
-                    
+
                     Logger.log(
                         TAG,
                         "loadContents: folder=$currentFolderId, " +
@@ -441,7 +436,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }
         }
     }
-    
+
     private fun readSortOrder(): String {
         return try {
             val prefs = getApplication<Application>()
@@ -452,7 +447,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             SORT_BY_NAME
         }
     }
-    
+
     private fun sortItems(items: List<ItemEntity>, sortOrder: String): List<ItemEntity> {
         return when (sortOrder) {
             SORT_BY_EXPIRY -> items.sortedWith(
@@ -482,7 +477,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             else -> items.sortedBy { it.name.lowercase() }
         }
     }
-    
+
     private suspend fun updateCurrentPath() {
         try {
             val pathParts = mutableListOf<String>()
@@ -500,23 +495,22 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             Logger.log(TAG, "Error in updateCurrentPath: ${e.message}")
         }
     }
-    
+
     // ============================================================
     // ПРЕДМЕТЫ — ДЕЛЕГИРУЮТСЯ В CatalogViewModel
     // ============================================================
-    
     fun createItem(item: ItemEntity, imageBytes: ByteArray? = null) {
         viewModelScope.launch {
             catalogViewModel.createItem(item, imageBytes)
         }
     }
-    
+
     suspend fun createItemsBatch(items: List<ItemEntity>, folderId: String?): Int {
         val n = catalogViewModel.createItemsBatch(items, folderId)
         if (n > 0) syncStatus.postValue(SyncStatus.PENDING)
         return n
     }
-    
+
     fun getChildrenCount(itemId: String, callback: (Pair<Int, Int>) -> Unit) {
         viewModelScope.launch {
             try {
@@ -527,42 +521,72 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }
         }
     }
-    
+
     fun detachAllChildren(itemId: String, onDone: (Int) -> Unit) {
         viewModelScope.launch {
             val count = catalogViewModel.detachAllChildren(itemId)
             withContext(Dispatchers.Main) { onDone(count) }
         }
     }
-    
+
     fun detachAllChildrenAndDelete(itemId: String, onDone: (Boolean) -> Unit) {
         viewModelScope.launch {
             val ok = catalogViewModel.detachAllChildrenAndDelete(itemId)
             withContext(Dispatchers.Main) { onDone(ok) }
         }
     }
-    
+
     fun detachAllChildrenAndArchive(itemId: String, reason: String, note: String?, onDone: (Boolean) -> Unit) {
         viewModelScope.launch {
             val ok = catalogViewModel.detachAllChildrenAndArchive(itemId, reason, note)
             withContext(Dispatchers.Main) { onDone(ok) }
         }
     }
-    
+
+    // ============================================================
+    // 🆕 v24.2.8 (14.12.2026): ВЛОЖЕННОЕ СОДЕРЖИМОЕ + СТАТИСТИКА
+    // ============================================================
+    /**
+     * Загружает вложенное содержимое предмета (папки, предметы)
+     * и агрегированную статистику (количество + сумма) на любую глубину.
+     *
+     * Callback теперь принимает три параметра:
+     *  - folders: прямые вложенные папки;
+     *  - items: прямые вложенные предметы (уже отсортированы глобальной сортировкой);
+     *  - stats: агрегированная статистика по всем вложениям (любая глубина).
+     */
     fun getNestedContent(
         parentItemId: String,
-        callback: (List<FolderEntity>, List<ItemEntity>) -> Unit
+        callback: (List<FolderEntity>, List<ItemEntity>, NestedItemsStats?) -> Unit
     ) {
         viewModelScope.launch {
             try {
-                val (folders, items) = catalogViewModel.getNestedContent(parentItemId)
-                withContext(Dispatchers.Main) { callback(folders, items) }
+                val result = catalogViewModel.getNestedContent(parentItemId)
+                val sortedItems = sortNestedItems(result.items)
+                withContext(Dispatchers.Main) {
+                    callback(result.folders, sortedItems, result.stats)
+                }
             } catch (e: Exception) {
-                withContext(Dispatchers.Main) { callback(emptyList(), emptyList()) }
+                Logger.log(TAG, "Error getNestedContent: ${e.message}")
+                withContext(Dispatchers.Main) {
+                    callback(emptyList(), emptyList(), null)
+                }
             }
         }
     }
-    
+
+    /**
+     * 🆕 v24.2.8 (14.12.2026): применяет глобальную сортировку
+     * (из настроек пользователя) к списку вложенных предметов.
+     *
+     * Используется в ItemNestedController, чтобы вложенные предметы
+     * сортировались так же, как и основные (по имени / цене / сроку / дате).
+     */
+    fun sortNestedItems(items: List<ItemEntity>): List<ItemEntity> {
+        val sortOrder = readSortOrder()
+        return sortItems(items, sortOrder)
+    }
+
     fun createFolderInItem(
         name: String,
         parentItemId: String,
@@ -573,7 +597,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             withContext(Dispatchers.Main) { onDone(id) }
         }
     }
-    
+
     fun getFolderChildrenCount(folderId: String, callback: (Pair<Int, Int>) -> Unit) {
         viewModelScope.launch {
             try {
@@ -584,51 +608,48 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }
         }
     }
-    
+
     fun detachAllFolderChildren(folderId: String, onDone: (Int) -> Unit) {
         viewModelScope.launch {
             val total = catalogViewModel.detachAllFolderChildren(folderId)
             withContext(Dispatchers.Main) { onDone(total) }
         }
     }
-    
+
     fun detachAllFolderChildrenAndDelete(folderId: String, onDone: (Boolean) -> Unit) {
         viewModelScope.launch {
             val ok = catalogViewModel.detachAllFolderChildrenAndDelete(folderId)
             withContext(Dispatchers.Main) { onDone(ok) }
         }
     }
-    
+
     // ============================================================
     // СИНХРОНИЗАЦИЯ (делегат SyncViewModel)
     // ============================================================
-    
     fun syncWithDisk() {
         syncViewModel.syncWithDisk()
     }
-    
+
     fun forceSync(): Boolean {
         return syncViewModel.forceSync()
     }
-    
+
     // ============================================================
     // ЗАЙМ — ДЕЛЕГИРУЕТСЯ В CatalogViewModel
     // ============================================================
-    
     fun lendItem(itemId: String, personName: String, note: String? = null) {
         viewModelScope.launch { catalogViewModel.lendItem(itemId, personName, note) }
     }
-    
+
     fun returnItem(itemId: String) {
         viewModelScope.launch { catalogViewModel.returnItem(itemId) }
     }
-    
+
     suspend fun getLentItems(): List<ItemEntity> = catalogViewModel.getLentItems()
-    
+
     // ============================================================
     // АРХИВ — ДЕЛЕГИРУЕТСЯ В CatalogViewModel
     // ============================================================
-    
     fun archiveItem(
         itemId: String,
         reason: String,
@@ -643,20 +664,19 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }
         }
     }
-    
+
     fun unarchiveItem(itemId: String) {
         viewModelScope.launch { catalogViewModel.unarchiveItem(itemId) }
     }
-    
+
     suspend fun getArchivedItems(): List<ItemEntity> = catalogViewModel.getArchivedItems()
-    
+
     suspend fun getArchivedItemsByReason(reason: String): List<ItemEntity> =
         catalogViewModel.getArchivedItemsByReason(reason)
-    
+
     // ============================================================
     // СПИСАНИЕ — ДЕЛЕГИРУЕТСЯ В CatalogViewModel
     // ============================================================
-    
     fun writeOffItem(
         itemId: String,
         count: Int,
@@ -684,19 +704,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             )
         }
     }
-    
+
     // ============================================================
     // РЕВИЗИЯ — ДЕЛЕГИРУЕТСЯ В CatalogViewModel
     // ============================================================
-    
     fun markRevision(itemId: String) {
         viewModelScope.launch { catalogViewModel.markRevision(itemId) }
     }
-    
+
     // ============================================================
     // РАЗДЕЛЕНИЕ / ПЕРЕМЕЩЕНИЕ — ДЕЛЕГИРУЕТСЯ В CatalogViewModel
     // ============================================================
-    
     fun splitAndMoveItem(
         itemId: String,
         count: Int,
@@ -707,23 +725,22 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             catalogViewModel.splitAndMoveItem(itemId, count, newParentId, newParentItemId)
         }
     }
-    
+
     fun copyItem(itemId: String) {
         viewModelScope.launch { catalogViewModel.copyItem(itemId) }
     }
-    
+
     // ============================================================
     // ПАПКИ — ДЕЛЕГИРУЕТСЯ В CatalogViewModel
     // ============================================================
-    
     fun createFolder(name: String) {
         viewModelScope.launch { catalogViewModel.createFolder(name) }
     }
-    
+
     fun renameFolder(folderId: String, newName: String) {
         viewModelScope.launch { catalogViewModel.renameFolder(folderId, newName) }
     }
-    
+
     fun getFolderStats(folderId: String, callback: (Pair<Int, Int>) -> Unit) {
         viewModelScope.launch {
             try {
@@ -734,11 +751,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }
         }
     }
-    
+
     fun deleteFolder(folderId: String) {
         viewModelScope.launch { catalogViewModel.deleteFolder(folderId) }
     }
-    
+
     fun moveFolder(
         folderId: String,
         newParentId: String?,
@@ -748,7 +765,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             catalogViewModel.moveFolder(folderId, newParentId, newParentItemId)
         }
     }
-    
+
     fun moveItem(
         itemId: String,
         newParentId: String?,
@@ -758,27 +775,25 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             catalogViewModel.moveItem(itemId, newParentId, newParentItemId)
         }
     }
-    
+
     // ============================================================
     // ОБНОВЛЕНИЕ ПРЕДМЕТА — ДЕЛЕГИРУЕТСЯ В CatalogViewModel
     // ============================================================
-    
     fun updateItemQuantity(itemId: String, newQty: Int) {
         viewModelScope.launch { catalogViewModel.updateItemQuantity(itemId, newQty) }
     }
-    
+
     fun updateItemFull(item: ItemEntity) {
         viewModelScope.launch { catalogViewModel.updateItemFull(item) }
     }
-    
+
     // ============================================================
     // УДАЛЕНИЕ — ДЕЛЕГИРУЕТСЯ В CatalogViewModel
     // ============================================================
-    
     fun deleteItem(itemId: String) {
         viewModelScope.launch { catalogViewModel.deleteItem(itemId) }
     }
-    
+
     fun deleteItemSafely(itemId: String, onSuccess: () -> Unit, onError: (String) -> Unit) {
         viewModelScope.launch {
             catalogViewModel.deleteItemSafely(
@@ -788,7 +803,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             )
         }
     }
-    
+
     fun deleteFolderSafely(folderId: String, onSuccess: () -> Unit, onError: (String) -> Unit) {
         viewModelScope.launch {
             catalogViewModel.deleteFolderSafely(
@@ -798,45 +813,42 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             )
         }
     }
-    
+
     // ============================================================
     // ПОИСК
     // ============================================================
-    
     fun search(query: String) {
         searchQuery = query
         _searchQuery.value = query
         loadContents()
     }
-    
+
     fun clearSearch() {
         searchQuery = null
         _searchQuery.value = null
         loadContents()
     }
-    
+
     fun getSearchQuery(): String? = searchQuery
-    
+
     // ============================================================
     // ПРОЧЕЕ
     // ============================================================
-    
     suspend fun getAllFolders(): List<FolderEntity> {
         return withContext(Dispatchers.IO) { repository.getAllFolders() }
     }
-    
+
     suspend fun uploadFolderImage(folderId: String, imageBytes: ByteArray): Boolean {
         return repository.uploadFolderImage(folderId, imageBytes)
     }
-    
+
     suspend fun downloadItemImageBytes(itemId: String): ByteArray? {
         return repository.downloadItemImageBytes(itemId)
     }
-    
+
     // ============================================================
     // «ДЕЛА НА СЕГОДНЯ» ДЛЯ ПАРЯЩЕГО ОКНА ПРИ СТАРТЕ
     // ============================================================
-    
     suspend fun getTodayTasks(nowMs: Long, endOfDayMs: Long): List<TaskEntity> {
         return taskRepository.getTodayTasks(nowMs, endOfDayMs)
     }
