@@ -256,6 +256,17 @@ class CatalogRepository(private val db: AppDatabase) {
     suspend fun getNestedFolders(parentItemId: String): List<FolderEntity> =
         db.folderDao().getFoldersByParentItem(parentItemId)
 
+        // ============================================================
+    // 🆕 v24.2.8 (14.12.2026): СТАТИСТИКА ВЛОЖЕНИЙ
+    // ============================================================
+    /**
+     * Возвращает статистику всех вложений предмета (на любую глубину).
+     * totalCount — общее количество физических единиц.
+     * totalPrice — суммарная стоимость (price * quantity).
+     */
+    suspend fun getNestedItemsStats(parentItemId: String): NestedItemsStats? =
+        db.itemDao().getNestedItemsStats(parentItemId)
+
     // ============================================================
     // ИСТОРИЯ
     // ============================================================
