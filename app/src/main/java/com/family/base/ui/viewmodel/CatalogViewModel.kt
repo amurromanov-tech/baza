@@ -37,6 +37,8 @@ import java.util.UUID
  * и «файл залит на Диск» (imageSynced). uploadUnsyncedImages будет
  * фильтровать по imageSynced, поэтому новые фото больше не будут
  * отсекаться фильтром imageUrl.isNullOrEmpty() (баг v20.6.13–20.7.4).
+ * 🆕 v24.2.8 (14.12.2026): getNestedContent() теперь возвращает
+ * NestedContentResult со статистикой вложений (кол-во + сумма).
  */
 class CatalogViewModel(
     private val db: AppDatabase,
@@ -88,20 +90,11 @@ class CatalogViewModel(
     // ПРЕДМЕТЫ — СОЗДАНИЕ
     // ============================================================
     suspend fun createItem(item: ItemEntity, imageBytes: ByteArray? = null) {
-        // 🆕 v20.6.7: если есть байты и ещё нет imageUrl — проставляем локально,
-        // чтобы фото было видно в списке/карточке сразу, не дожидаясь синка.
-        // 🆕 v20.7.5: imageSynced принудительно false — файл на Диске ещё не залит.
         val hasBytes = imageBytes != null && imageBytes.isNotEmpty()
         val inserted: ItemEntity = if (hasBytes) {
-            // imageUrl нужен для UI (Coil). Если уже стоит — не трогаем,
-            // но imageSynced всё равно false: файл на Диске не подтверждён.
             val url = if (item.imageUrl.isNullOrBlank()) "images/${item.id}.jpg" else item.imageUrl
             item.copy(imageUrl = url, imageSynced = false)
         } else {
-            // Байтов нет — imageUrl/imageSynced оставляем как пришло.
-            // Если предмет пришёл с imageUrl (например, скопирован из шаблона
-            // с imageBytes — они уже сохранены отдельно), imageSynced уже false
-            // в копии выше. Если imageUrl = null — тоже imageSynced = false.
             item
         }
         withContext(Dispatchers.IO) { db.itemDao().insertItem(inserted) }
@@ -127,11 +120,6 @@ class CatalogViewModel(
         if (items.isEmpty()) return 0
         Logger.log(TAG, "createItemsBatch: ${items.size} items, folderId=$folderId")
         return try {
-            // 🆕 v20.7.5: партия из чека/импорта — imageSynced по умолчанию
-            // false (в ItemEntity defaultValue = false). Если у позиции есть
-            // imageUrl (из шаблона), но нет локального файла и нет заливки —
-            // uploadUnsyncedImages не тронет (нет локального файла),
-            // а syncImages (download) попробует скачать. Это безопасно.
             val prepared = items.map {
                 it.copy(
                     parentId = folderId,
@@ -267,8 +255,17 @@ class CatalogViewModel(
     }
 
     // ============================================================
-    // 🆕 v24.2.8: ВЛОЖЕННОЕ СОДЕРЖИМОЕ + СТАТИСТИКА
+    // 🆕 v24.2.8 (14.12.2026): ВЛОЖЕННОЕ СОДЕРЖИМОЕ + СТАТИСТИКА
     // ============================================================
+    /**
+     * Загружает вложенное содержимое предмета (папки, предметы)
+     * и агрегированную статистику (количество + сумма) на любую глубину.
+     *
+     * Возвращает NestedContentResult:
+     *  - folders: прямые вложенные папки;
+     *  - items: прямые вложенные предметы;
+     *  - stats: агрегированная статистика по всем вложениям (любая глубина).
+     */
     suspend fun getNestedContent(parentItemId: String): NestedContentResult {
         return try {
             val folders = withContext(Dispatchers.IO) {
@@ -576,9 +573,6 @@ class CatalogViewModel(
                     updatedOriginal.computeExpiryFields()
                     db.itemDao().updateItem(updatedOriginal)
                     OutboxLogger.itemChanged(db, updatedOriginal, OutboxEntity.ACTION_UPDATE, currentUser)
-                    // ⚠️ Это НЕ пользовательское удаление — это внутренняя
-                    // механика слияния частей при возврате из архива.
-                    // Проверку canDelete здесь НЕ ставим.
                     val now = System.currentTimeMillis()
                     db.itemDao().markItemDeleted(itemId, now, currentUser)
                     db.itemDao().getItemById(itemId)?.let { fresh ->
@@ -705,9 +699,6 @@ class CatalogViewModel(
                 onDone?.invoke(true)
             } else {
                 val newId = UUID.randomUUID().toString()
-                // 🆕 v20.7.5: копия для архива — imageSynced = false,
-                // потому что файл фото будет скопирован локально ниже,
-                // но на Диск ещё не залит. uploadUnsyncedImages подхватит.
                 val archivedPart = item.copy(
                     id = newId,
                     quantity = count,
@@ -732,9 +723,6 @@ class CatalogViewModel(
                     if (localFile != null && localFile.exists()) {
                         val bytes = localFile.readBytes()
                         ImageUtils.saveImageLocally(appContext(), newId, bytes)
-                        // 🆕 v20.7.5: после копирования файла проставляем
-                        // imageUrl, чтобы UI показал фото. imageSynced = false
-                        // (уже так), uploadUnsyncedImages зальёт на Диск.
                         val archivedWithUrl = archivedPart.copy(
                             imageUrl = "images/$newId.jpg",
                             imageSynced = false
@@ -749,7 +737,6 @@ class CatalogViewModel(
                 }
                 val newQty = item.quantity - count
                 if (newQty == 0) {
-                    // ⚠️ Внутренняя механика списания — canDelete НЕ проверяем.
                     db.itemDao().markItemDeleted(itemId, now, currentUser)
                     db.itemDao().getItemById(itemId)?.let { fresh ->
                         OutboxLogger.itemChanged(db, fresh, OutboxEntity.ACTION_UPDATE, currentUser)
@@ -880,13 +867,6 @@ class CatalogViewModel(
             val ctx = appContext()
             val now = System.currentTimeMillis()
             val newId = UUID.randomUUID().toString()
-            // 🆕 v20.7.5: новая копия — imageSynced = false по умолчанию
-            // (если файл фото будет скопирован ниже — он не залит на Диск).
-            // Если у исходного imageSynced = true и фото НЕ копируется
-            // (нет локального файла) — оставляем false: на Диске оно
-            // есть, но с другим id; uploadUnsyncedImages не тронет
-            // (нет локального файла для newId), syncImages не тронет
-            // (imageUrl = null → фильтр отсеивает).
             val copy = item.copy(
                 id = newId,
                 quantity = count,
@@ -908,8 +888,6 @@ class CatalogViewModel(
                 if (localFile != null && localFile.exists()) {
                     val bytes = localFile.readBytes()
                     ImageUtils.saveImageLocally(ctx, newId, bytes)
-                    // 🆕 v20.7.5: после копирования файла проставляем imageUrl,
-                    // imageSynced оставляем false — uploadUnsyncedImages зальёт.
                     val copyWithUrl = copy.copy(
                         imageUrl = "images/$newId.jpg",
                         imageSynced = false
@@ -983,8 +961,6 @@ class CatalogViewModel(
         try {
             val item = db.itemDao().getItemById(itemId)
             if (item != null) {
-                // 🆕 v20.7.5: копия — imageSynced = false (файл фото
-                // будет скопирован локально ниже, но на Диск ещё не залит).
                 val copy = item.copy(
                     id = UUID.randomUUID().toString(),
                     name = "${item.name} (копия)",
@@ -998,8 +974,6 @@ class CatalogViewModel(
                 if (localFile != null && localFile.exists()) {
                     val bytes = localFile.readBytes()
                     ImageUtils.saveImageLocally(ctx, copy.id, bytes)
-                    // 🆕 v20.7.5: после копирования файла проставляем imageUrl,
-                    // imageSynced оставляем false — uploadUnsyncedImages зальёт.
                     val copyWithUrl = copy.copy(
                         imageUrl = "images/${copy.id}.jpg",
                         imageSynced = false
@@ -1028,9 +1002,6 @@ class CatalogViewModel(
     // ============================================================
     suspend fun createFolder(name: String) {
         val parentId = currentFolderIdProvider()
-        // 🆕 v20.7.5: iconSynced = false по умолчанию (иконки ещё нет).
-        // Если пользователь потом поставит иконку — uploadUnsyncedFolderImages
-        // подхватит её (фильтр по iconSynced, а не iconUrl).
         val folder = FolderEntity(
             name = name,
             parentId = parentId,
