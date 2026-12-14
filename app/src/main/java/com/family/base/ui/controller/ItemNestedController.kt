@@ -27,14 +27,15 @@ import java.util.Locale
  * Отвечает за:
  *  - загрузку списка вложенных папок и предметов;
  *  - отрисовку строк (bindNestedFolder, bindNestedItem);
- *  - отображение строки со статистикой вложений (кол-во + сумма);
+ *  - отображение строки со статистикой вложений в priceRow (tvNestedStatsInline);
  *  - переходы внутрь вложенной папки или предмета.
  *
  * 🆕 v24.2.8 (14.12.2026):
  *  - Сортировка вложенных предметов теперь соответствует глобальной
  *    (применяется в MainViewModel.sortNestedItems).
- *  - Добавлена строка «📦 Вложения: X шт. | 💰 Стоимость: Y ₽»
- *    над списком вложений. Считает на любую глубину рекурсии.
+ *  - Строка «📦 Вложения: X шт. | 💰 Стоимость: Y ₽» перенесена
+ *    из секции "Вложенные" в priceRow (tvNestedStatsInline) —
+ *    сразу после цены предмета.
  *
  * НЕ управляет режимом view/edit — этим занимается ItemViewController.
  */
@@ -74,13 +75,13 @@ class ItemNestedController(
 
             if (totalChildren == 0) {
                 binding.tvNestedEmpty.visibility = View.VISIBLE
-                // 🆕 v24.2.8: если вложений нет — скрываем строку статистики
-                binding.tvNestedStats.visibility = View.GONE
+                // 🆕 v24.2.8: если вложений нет — скрываем строку статистики в priceRow
+                binding.tvNestedStatsInline.visibility = View.GONE
             } else {
                 binding.tvNestedEmpty.visibility = View.GONE
 
-                // 🆕 v24.2.8: отображаем строку со статистикой вложений
-                updateNestedStats(stats)
+                // 🆕 v24.2.8: отображаем строку со статистикой в priceRow
+                updateInlineStats(stats)
 
                 folders.forEach { folder ->
                     val view = bindNestedFolder(folder)
@@ -101,18 +102,18 @@ class ItemNestedController(
     }
 
     // ============================================================
-    // 🆕 v24.2.8 (14.12.2026): СТРОКА СО СТАТИСТИКОЙ ВЛОЖЕНИЙ
+    // 🆕 v24.2.8 (14.12.2026): СТРОКА СО СТАТИСТИКОЙ ВЛОЖЕНИЙ В priceRow
     // ============================================================
     /**
-     * Обновляет TextView со статистикой вложений.
+     * Обновляет TextView tvNestedStatsInline в строке цены.
      * Формат: "📦 Вложения: X шт. | 💰 Стоимость: Y ₽"
      *
      * Если stats == null или totalCount == 0 — скрываем строку.
      * Если totalPrice == 0 — показываем только количество.
      */
-    private fun updateNestedStats(stats: NestedItemsStats?) {
+    private fun updateInlineStats(stats: NestedItemsStats?) {
         if (stats == null || stats.totalCount <= 0) {
-            binding.tvNestedStats.visibility = View.GONE
+            binding.tvNestedStatsInline.visibility = View.GONE
             return
         }
 
@@ -120,13 +121,13 @@ class ItemNestedController(
 
         val text = if (stats.totalPrice > 0.0) {
             val priceText = formatMoney(stats.totalPrice)
-            "📦 Вложения: $countText | 💰 Стоимость: $priceText ₽"
+            "📦 Вложения: $countText | 💰 $priceText ₽"
         } else {
             "📦 Вложения: $countText"
         }
 
-        binding.tvNestedStats.text = text
-        binding.tvNestedStats.visibility = View.VISIBLE
+        binding.tvNestedStatsInline.text = text
+        binding.tvNestedStatsInline.visibility = View.VISIBLE
     }
 
     private fun pluralItems(n: Int): String {
