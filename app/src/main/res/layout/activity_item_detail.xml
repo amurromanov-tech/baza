@@ -92,7 +92,6 @@
                 android:shadowRadius="6"
                 app:layout_collapseMode="parallax"
                 app:layout_collapseParallaxMultiplier="0.5" />
-
         </com.google.android.material.appbar.CollapsingToolbarLayout>
     </com.google.android.material.appbar.AppBarLayout>
 
@@ -540,6 +539,24 @@
                             android:visibility="gone"
                             tools:text="Всего: 1 000 ₽"
                             tools:visibility="visible" />
+
+                        <!-- 🆕 v24.2.8 (14.12.2026): строка со статистикой вложений
+                             прямо в ценовой строке — "📦 Вложения: X шт. | 💰 Y ₽".
+                             Занимает оставшееся место, обрезается если не влезает.
+                             Показывается только если у предмета есть вложенные предметы. -->
+                        <TextView
+                            android:id="@+id/tvNestedStatsInline"
+                            android:layout_width="0dp"
+                            android:layout_height="wrap_content"
+                            android:layout_weight="1"
+                            android:layout_marginStart="10dp"
+                            android:textSize="13sp"
+                            android:textColor="?android:attr/textColorSecondary"
+                            android:maxLines="1"
+                            android:ellipsize="end"
+                            android:visibility="gone"
+                            tools:text="📦 Вложения: 4 шт. | 💰 3 800 ₽"
+                            tools:visibility="visible" />
                     </LinearLayout>
 
                     <LinearLayout
@@ -894,6 +911,8 @@
 
             <!-- ============================================================ -->
             <!-- 🆕 B-5: 📦 ВЛОЖЕННЫЕ (сворачиваемая) -->
+            <!-- 🆕 v24.2.8 (14.12.2026): tvNestedStats УДАЛЁН — строка
+                 со статистикой перенесена в priceRow (tvNestedStatsInline). -->
             <!-- ============================================================ -->
             <LinearLayout
                 android:id="@+id/sectionNestedHeader"
@@ -941,21 +960,6 @@
                     android:layout_height="wrap_content"
                     android:orientation="vertical"
                     android:padding="8dp">
-
-                    <!-- 🆕 v24.2.8 (14.12.2026): строка со статистикой вложений -->
-                    <TextView
-                        android:id="@+id/tvNestedStats"
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:textSize="14sp"
-                        android:textColor="?android:attr/textColorSecondary"
-                        android:paddingStart="8dp"
-                        android:paddingEnd="8dp"
-                        android:paddingTop="4dp"
-                        android:paddingBottom="8dp"
-                        android:visibility="gone"
-                        tools:text="📦 Вложения: 12 шт. | 💰 Стоимость: 5 430 ₽"
-                        tools:visibility="visible" />
 
                     <!-- Контейнер для вложенных элементов (папки + предметы) -->
                     <LinearLayout
