@@ -9,6 +9,7 @@ import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
 import coil.load
 import com.family.base.R
+import com.family.base.data.local.dao.NestedItemsStats
 import com.family.base.data.local.entity.FolderEntity
 import com.family.base.data.local.entity.ItemEntity
 import com.family.base.databinding.ActivityItemDetailBinding
@@ -17,14 +18,23 @@ import com.family.base.ui.ItemDetailActivity
 import com.family.base.ui.viewmodel.MainViewModel
 import com.family.base.util.ImageUtils
 import com.family.base.util.Logger
+import java.text.DecimalFormat
+import java.text.DecimalFormatSymbols
+import java.util.Locale
 
 /**
  * Контроллер секции «📦 Вложенные» в карточке предмета.
- *
  * Отвечает за:
  *  - загрузку списка вложенных папок и предметов;
  *  - отрисовку строк (bindNestedFolder, bindNestedItem);
+ *  - отображение строки со статистикой вложений (кол-во + сумма);
  *  - переходы внутрь вложенной папки или предмета.
+ *
+ * 🆕 v24.2.8 (14.12.2026):
+ *  - Сортировка вложенных предметов теперь соответствует глобальной
+ *    (применяется в MainViewModel.sortNestedItems).
+ *  - Добавлена строка «📦 Вложения: X шт. | 💰 Стоимость: Y ₽»
+ *    над списком вложений. Считает на любую глубину рекурсии.
  *
  * НЕ управляет режимом view/edit — этим занимается ItemViewController.
  */
@@ -36,25 +46,41 @@ class ItemNestedController(
     private val onNavigateToFolder: (String) -> Unit,
     private val onOpenNestedItem: (String) -> Unit
 ) {
-
     private val TAG = "ItemNestedController"
+
+    /**
+     * 🆕 v24.2.8: форматтер для стоимости вложений.
+     * Разделитель тысяч — пробел, дробная часть — только если не целое.
+     */
+    private val moneyFormat: DecimalFormat by lazy {
+        val symbols = DecimalFormatSymbols(Locale.getDefault())
+        symbols.groupingSeparator = ' '
+        DecimalFormat("#,##0.##", symbols)
+    }
 
     // ============================================================
     // ЗАГРУЗКА
     // ============================================================
-
     fun loadNestedContent() {
         val id = itemIdProvider() ?: return
 
-        viewModel.getNestedContent(id) { folders, items ->
+        // 🆕 v24.2.8: callback теперь принимает 3 параметра
+        // (folders, items, stats). Сортировка items уже применена
+        // в MainViewModel.getNestedContent через sortNestedItems().
+        viewModel.getNestedContent(id) { folders, items, stats ->
             binding.nestedContainer.removeAllViews()
 
             val totalChildren = folders.size + items.size
 
             if (totalChildren == 0) {
                 binding.tvNestedEmpty.visibility = View.VISIBLE
+                // 🆕 v24.2.8: если вложений нет — скрываем строку статистики
+                binding.tvNestedStats.visibility = View.GONE
             } else {
                 binding.tvNestedEmpty.visibility = View.GONE
+
+                // 🆕 v24.2.8: отображаем строку со статистикой вложений
+                updateNestedStats(stats)
 
                 folders.forEach { folder ->
                     val view = bindNestedFolder(folder)
@@ -66,14 +92,68 @@ class ItemNestedController(
                 }
             }
 
-            Logger.log(TAG, "loadNestedContent: folders=${folders.size}, items=${items.size}")
+            Logger.log(
+                TAG,
+                "loadNestedContent: folders=${folders.size}, items=${items.size}, " +
+                    "stats=${stats?.let { "count=${it.totalCount}, price=${it.totalPrice}" } ?: "null"}"
+            )
+        }
+    }
+
+    // ============================================================
+    // 🆕 v24.2.8 (14.12.2026): СТРОКА СО СТАТИСТИКОЙ ВЛОЖЕНИЙ
+    // ============================================================
+    /**
+     * Обновляет TextView со статистикой вложений.
+     * Формат: "📦 Вложения: X шт. | 💰 Стоимость: Y ₽"
+     *
+     * Если stats == null или totalCount == 0 — скрываем строку.
+     * Если totalPrice == 0 — показываем только количество.
+     */
+    private fun updateNestedStats(stats: NestedItemsStats?) {
+        if (stats == null || stats.totalCount <= 0) {
+            binding.tvNestedStats.visibility = View.GONE
+            return
+        }
+
+        val countText = "${stats.totalCount} ${pluralItems(stats.totalCount)}"
+
+        val text = if (stats.totalPrice > 0.0) {
+            val priceText = formatMoney(stats.totalPrice)
+            "📦 Вложения: $countText | 💰 Стоимость: $priceText ₽"
+        } else {
+            "📦 Вложения: $countText"
+        }
+
+        binding.tvNestedStats.text = text
+        binding.tvNestedStats.visibility = View.VISIBLE
+    }
+
+    private fun pluralItems(n: Int): String {
+        val mod10 = n % 10
+        val mod100 = n % 100
+        return when {
+            mod10 == 1 && mod100 != 11 -> "шт."
+            mod10 in 2..4 && mod100 !in 12..14 -> "шт."
+            else -> "шт."
+        }
+    }
+
+    private fun formatMoney(value: Double): String {
+        return try {
+            if (value == value.toLong().toDouble()) {
+                moneyFormat.format(value.toLong())
+            } else {
+                moneyFormat.format(value)
+            }
+        } catch (e: Exception) {
+            value.toString()
         }
     }
 
     // ============================================================
     // ОТРИСОВКА СТРОК
     // ============================================================
-
     private fun bindNestedFolder(folder: FolderEntity): View {
         val view = LayoutInflater.from(activity)
             .inflate(R.layout.item_catalog_entry, binding.nestedContainer, false)
@@ -202,7 +282,6 @@ class ItemNestedController(
     // ============================================================
     // ПЕРЕХОДЫ
     // ============================================================
-
     private fun openNestedFolder(folder: FolderEntity) {
         Logger.log(TAG, "openNestedFolder: ${folder.name} (id=${folder.id})")
         onNavigateToFolder(folder.id)
