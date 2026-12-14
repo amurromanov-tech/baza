@@ -1043,6 +1043,16 @@ class CatalogRepository(private val db: AppDatabase) {
     // ============================================================
     /**
      * 🆕 v24.1.12 (09.12.2026): загрузка медиа рецепта ПОТОКОМ с диска.
+     *
+     * Раньше принимала ByteArray: SyncViewModel читал файл целиком
+     * (`readBytes()`), потом OkHttp держал его в теле запроса — на видео
+     * в сотни мегабайт Android убивал процесс (OOM) без записи в лог.
+     *
+     * Теперь принимаем File и отдаём `file.asRequestBody(...)`:
+     * OkHttp читает файл порциями и сам проставляет Content-Length,
+     * один и тот же путь работает и для WebDAV (ПК), и для Яндекса.
+     *
+     * @param file локальный файл (уже проверен на существование и размер > 0).
      */
     suspend fun uploadRecipeMedia(
         recipeId: String,
@@ -1057,7 +1067,10 @@ class CatalogRepository(private val db: AppDatabase) {
                     return@withContext false
                 }
                 if (!file.exists() || file.length() == 0L) {
-                    Logger.log(TAG, "uploadRecipeMedia: file missing or empty, skip $recipeId/$fileName")
+                    Logger.log(
+                        TAG,
+                        "uploadRecipeMedia: file missing or empty, skip $recipeId/$fileName"
+                    )
                     return@withContext false
                 }
                 val auth = getAuthHeader() ?: return@withContext false
@@ -1067,8 +1080,13 @@ class CatalogRepository(private val db: AppDatabase) {
                 createFolderIfNotExists(DiskPaths.RECIPE_MEDIA)
                 createFolderIfNotExists(folderPath)
                 val type = mimeType?.takeIf { it.isNotBlank() } ?: "image/jpeg"
+                // 🆕 v24.1.12: тело запроса читается с диска, память не растёт.
                 val body = file.asRequestBody(type.toMediaType())
-                Logger.log(TAG, "uploadRecipeMedia: PUT $recipeId/$fileName (${file.length() / 1024} КБ, type=$type)")
+                Logger.log(
+                    TAG,
+                    "uploadRecipeMedia: PUT $recipeId/$fileName " +
+                        "(${file.length() / 1024} КБ, type=$type)"
+                )
                 val urlResponse = api.getUploadUrl(auth, path, true)
                 if (!urlResponse.isSuccessful) {
                     Logger.log(TAG, "uploadRecipeMedia: failed to get upload URL for $path: code=${urlResponse.code()}")
@@ -1089,9 +1107,16 @@ class CatalogRepository(private val db: AppDatabase) {
                 if (media != null) {
                     val updated = media.copy(imageSynced = true)
                     db.recipeMediaDao().updateMedia(updated)
-                    Logger.log(TAG, "uploadRecipeMedia: OK $recipeId/$fileName (mediaId=$mediaId, imageSynced=true)")
+                    Logger.log(
+                        TAG,
+                        "uploadRecipeMedia: OK $recipeId/$fileName (mediaId=$mediaId, imageSynced=true)"
+                    )
                 } else {
-                    Logger.log(TAG, "uploadRecipeMedia: file uploaded, but media row not found for mediaId=$mediaId (file=$fileName)")
+                    Logger.log(
+                        TAG,
+                        "uploadRecipeMedia: file uploaded, but media row not found for mediaId=$mediaId " +
+                            "(file=$fileName)"
+                    )
                 }
                 return@withContext true
             } catch (e: Exception) {
@@ -1106,6 +1131,14 @@ class CatalogRepository(private val db: AppDatabase) {
         }
     }
 
+    /**
+     * ⚠️ СТАРЫЙ МЕТОД — читает ВЕСЬ файл в ByteArray в памяти.
+     * Используется только для загрузки фото шаблона в AddItemActivity
+     * (там файлы маленькие, до 1-2 МБ).
+     *
+     * Для скачивания медиа рецептов (особенно видео 100+ МБ) используйте
+     * новый метод downloadRecipeMediaToFile — он потоковый и не вызывает OOM.
+     */
     suspend fun downloadRecipeMediaBytes(recipeId: String, fileName: String): ByteArray? {
         return withContext(Dispatchers.IO) {
             try {
@@ -1122,7 +1155,10 @@ class CatalogRepository(private val db: AppDatabase) {
                 val path = DiskPaths.recipeMediaFile(recipeId, fileName)
                 val urlResponse = api.getDiskDownloadUrl(auth, path)
                 if (!urlResponse.isSuccessful) {
-                    Logger.log(TAG, "downloadRecipeMediaBytes: no file on disk for $recipeId/$fileName (code=${urlResponse.code()})")
+                    Logger.log(
+                        TAG,
+                        "downloadRecipeMediaBytes: no file on disk for $recipeId/$fileName (code=${urlResponse.code()})"
+                    )
                     return@withContext null
                 }
                 val href = urlResponse.body()?.href
@@ -1132,7 +1168,10 @@ class CatalogRepository(private val db: AppDatabase) {
                 }
                 val downloadResponse = api.downloadFile(href)
                 if (!downloadResponse.isSuccessful) {
-                    Logger.log(TAG, "downloadRecipeMediaBytes: download failed for $recipeId/$fileName (code=${downloadResponse.code()})")
+                    Logger.log(
+                        TAG,
+                        "downloadRecipeMediaBytes: download failed for $recipeId/$fileName (code=${downloadResponse.code()})"
+                    )
                     return@withContext null
                 }
                 val bytes = downloadResponse.body()?.bytes()
@@ -1157,6 +1196,18 @@ class CatalogRepository(private val db: AppDatabase) {
     // ============================================================
     // 🆕 v24.2.6 (10.12.2026): ПОТОКОВОЕ СКАЧИВАНИЕ МЕДИА РЕЦЕПТОВ
     // ============================================================
+    /**
+     * 🆕 v24.2.6 (10.12.2026): потоковое скачивание медиа рецепта в файл.
+     *
+     * Раньше использовался downloadRecipeMediaBytes, который читал ВЕСЬ файл
+     * в ByteArray в памяти. Для видео 130 МБ это приводило к OutOfMemoryError
+     * на устройствах с ограниченной памятью (падение приложения).
+     *
+     * Теперь поток с сервера пишется напрямую в файл через copyTo с буфером 8 КБ.
+     * Память не растёт, можно скачивать файлы любого размера.
+     *
+     * @return true — файл успешно скачан, false — файл не найден (404) или ошибка.
+     */
     suspend fun downloadRecipeMediaToFile(
         recipeId: String,
         fileName: String,
@@ -1176,7 +1227,10 @@ class CatalogRepository(private val db: AppDatabase) {
             val path = DiskPaths.recipeMediaFile(recipeId, fileName)
             val urlResponse = api.getDiskDownloadUrl(auth, path)
             if (!urlResponse.isSuccessful) {
-                Logger.log(TAG, "downloadRecipeMediaToFile: no file on disk for $recipeId/$fileName (code=${urlResponse.code()})")
+                Logger.log(
+                    TAG,
+                    "downloadRecipeMediaToFile: no file on disk for $recipeId/$fileName (code=${urlResponse.code()})"
+                )
                 return@withContext false
             }
             val href = urlResponse.body()?.href
@@ -1186,7 +1240,10 @@ class CatalogRepository(private val db: AppDatabase) {
             }
             val downloadResponse = api.downloadFile(href)
             if (!downloadResponse.isSuccessful) {
-                Logger.log(TAG, "downloadRecipeMediaToFile: download failed for $recipeId/$fileName (code=${downloadResponse.code()})")
+                Logger.log(
+                    TAG,
+                    "downloadRecipeMediaToFile: download failed for $recipeId/$fileName (code=${downloadResponse.code()})"
+                )
                 return@withContext false
             }
             val source = downloadResponse.body()?.byteStream()
@@ -1194,6 +1251,7 @@ class CatalogRepository(private val db: AppDatabase) {
                 Logger.log(TAG, "downloadRecipeMediaToFile: empty stream for $recipeId/$fileName")
                 return@withContext false
             }
+            // 🆕 v24.2.6: потоковая запись в файл (буфер 8 КБ)
             source.use { input ->
                 targetFile.outputStream().use { output ->
                     input.copyTo(output, bufferSize = 8192)
