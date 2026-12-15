@@ -1,83 +1,345 @@
-<!-- ============================================================ -->
-<!-- СЕКЦИЯ: УВЕДОМЛЕНИЯ -->
-<!-- ============================================================ -->
-<TextView
+<?xml version="1.0" encoding="utf-8"?>
+<ScrollView xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto"
     android:layout_width="match_parent"
-    android:layout_height="wrap_content"
-    android:text="УВЕДОМЛЕНИЯ"
-    android:textSize="12sp"
-    android:textStyle="bold"
-    android:textColor="?android:attr/textColorSecondary"
-    android:layout_marginBottom="8dp" />
+    android:layout_height="match_parent"
+    android:fillViewport="true">
 
-<com.google.android.material.switchmaterial.SwitchMaterial
-    android:id="@+id/switchNotifications"
-    android:layout_width="match_parent"
-    android:layout_height="wrap_content"
-    android:text="Уведомления о просрочке" />
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:orientation="vertical"
+        android:padding="16dp">
 
-<TextView
-    android:layout_width="match_parent"
-    android:layout_height="wrap_content"
-    android:text="Получать уведомления, когда срок годности подходит к концу"
-    android:textSize="12sp"
-    android:textColor="?android:attr/textColorSecondary"
-    android:layout_marginBottom="16dp" />
+        <!-- ============================================================ -->
+        <!-- ВЕРХНЯЯ ПАНЕЛЬ: НАЗАД + ЗАГОЛОВОК -->
+        <!-- ============================================================ -->
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="horizontal"
+            android:layout_marginBottom="16dp"
+            android:gravity="center_vertical">
 
-<!-- 🆕 v20.3.4: сводка на сегодня -->
-<com.google.android.material.switchmaterial.SwitchMaterial
-    android:id="@+id/switchTodayDialog"
-    android:layout_width="match_parent"
-    android:layout_height="wrap_content"
-    android:text="Показывать сводку на сегодня при запуске" />
+            <Button
+                android:id="@+id/btnBack"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="← Назад"
+                style="@style/Widget.MaterialComponents.Button.OutlinedButton" />
 
-<TextView
-    android:layout_width="match_parent"
-    android:layout_height="wrap_content"
-    android:text="Окно «На сегодня» появится после 07:00, один раз в день"
-    android:textSize="12sp"
-    android:textColor="?android:attr/textColorSecondary"
-    android:layout_marginBottom="16dp" />
+            <TextView
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:text="⚙️ Настройки приложения"
+                android:textAppearance="?attr/textAppearanceHeadline6"
+                android:gravity="center" />
+        </LinearLayout>
 
-<!-- 🆕 v24.2.9: переключатели отображения цен и количества -->
-<com.google.android.material.switchmaterial.SwitchMaterial
-    android:id="@+id/switchShowPrice"
-    android:layout_width="match_parent"
-    android:layout_height="wrap_content"
-    android:text="Показывать цены" />
+        <!-- ============================================================ -->
+        <!-- СЕКЦИЯ: ВНЕШНИЙ ВИД — сворачиваемая (v24.2.9)               -->
+        <!-- ============================================================ -->
+        <LinearLayout
+            android:id="@+id/headerTheme"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="horizontal"
+            android:gravity="center_vertical"
+            android:background="?attr/selectableItemBackground"
+            android:paddingTop="10dp"
+            android:paddingBottom="10dp"
+            android:layout_marginTop="4dp"
+            android:layout_marginBottom="4dp">
 
-<TextView
-    android:layout_width="match_parent"
-    android:layout_height="wrap_content"
-    android:text="Скрывать цены предметов, папок и вложений во всём каталоге"
-    android:textSize="12sp"
-    android:textColor="?android:attr/textColorSecondary"
-    android:layout_marginBottom="16dp" />
+            <TextView
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:text="ВНЕШНИЙ ВИД"
+                android:textSize="12sp"
+                android:textStyle="bold"
+                android:textColor="?android:attr/textColorSecondary" />
 
-<com.google.android.material.switchmaterial.SwitchMaterial
-    android:id="@+id/switchShowCount"
-    android:layout_width="match_parent"
-    android:layout_height="wrap_content"
-    android:text="Показывать количество" />
+            <TextView
+                android:id="@+id/tvThemeArrow"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="▸"
+                android:textSize="18sp"
+                android:textColor="?android:attr/textColorSecondary" />
+        </LinearLayout>
 
-<TextView
-    android:layout_width="match_parent"
-    android:layout_height="wrap_content"
-    android:text="Скрывать количество предметов, папок и вложений во всём каталоге"
-    android:textSize="12sp"
-    android:textColor="?android:attr/textColorSecondary"
-    android:layout_marginBottom="24dp" />
+        <LinearLayout
+            android:id="@+id/themeContainer"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="vertical"
+            android:visibility="gone">
 
-<!-- ============================================================ -->
-<!-- 🆕 v24.2.9: СЕКЦИЯ «ГАЛЕРЕЯ НА ПК»                          -->
-<!-- Тумблер держит WebDAV-сервер: телефон раздаёт /Pictures -->
-<!-- на компьютер (rclone mount). По умолчанию включён.            -->
-<!-- ============================================================ -->
-<TextView
-    android:layout_width="match_parent"
-    android:layout_height="wrap_content"
-    android:text="ГАЛЕРЕЯ НА ПК"
-    android:textSize="12sp"
-    android:textStyle="bold"
-    android:textColor="?android:attr/textColorSecondary"
-    android:layout_marginBottom="8dp" />
+            <com.google.android.material.card.MaterialCardView
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                app:cardCornerRadius="12dp"
+                app:cardElevation="1dp"
+                android:layout_marginBottom="8dp">
+
+                <RadioGroup
+                    android:id="@+id/radioGroupTheme"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:orientation="vertical"
+                    android:padding="8dp">
+
+                    <RadioButton
+                        android:id="@+id/radioLight"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:paddingTop="12dp"
+                        android:paddingBottom="12dp"
+                        android:paddingStart="8dp"
+                        android:paddingEnd="8dp"
+                        android:text="☀️ Светлая тема"
+                        android:textSize="15sp" />
+
+                    <RadioButton
+                        android:id="@+id/radioDark"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:paddingTop="12dp"
+                        android:paddingBottom="12dp"
+                        android:paddingStart="8dp"
+                        android:paddingEnd="8dp"
+                        android:text="🌙 Тёмная тема"
+                        android:textSize="15sp" />
+
+                    <RadioButton
+                        android:id="@+id/radioSystem"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:paddingTop="12dp"
+                        android:paddingBottom="12dp"
+                        android:paddingStart="8dp"
+                        android:paddingEnd="8dp"
+                        android:text="⚙️ Как в системе"
+                        android:textSize="15sp" />
+                </RadioGroup>
+            </com.google.android.material.card.MaterialCardView>
+
+            <TextView
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:text="Выберите оформление приложения. «Как в системе» автоматически переключается вместе с настройками Android."
+                android:textSize="12sp"
+                android:textColor="?android:attr/textColorSecondary"
+                android:layout_marginBottom="24dp" />
+        </LinearLayout>
+
+        <!-- ============================================================ -->
+        <!-- СЕКЦИЯ: ЯЗЫК -->
+        <!-- ============================================================ -->
+        <TextView
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:text="ЯЗЫК"
+            android:textSize="12sp"
+            android:textStyle="bold"
+            android:textColor="?android:attr/textColorSecondary"
+            android:layout_marginBottom="8dp" />
+
+        <Spinner
+            android:id="@+id/spinnerLanguage"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginBottom="24dp" />
+
+        <!-- ============================================================ -->
+        <!-- СЕКЦИЯ: УВЕДОМЛЕНИЯ -->
+        <!-- ============================================================ -->
+        <TextView
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:text="УВЕДОМЛЕНИЯ"
+            android:textSize="12sp"
+            android:textStyle="bold"
+            android:textColor="?android:attr/textColorSecondary"
+            android:layout_marginBottom="8dp" />
+
+        <com.google.android.material.switchmaterial.SwitchMaterial
+            android:id="@+id/switchNotifications"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:text="Уведомления о просрочке" />
+
+        <TextView
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:text="Получать уведомления, когда срок годности подходит к концу"
+            android:textSize="12sp"
+            android:textColor="?android:attr/textColorSecondary"
+            android:layout_marginBottom="16dp" />
+
+        <!-- 🆕 v20.3.4: сводка на сегодня -->
+        <com.google.android.material.switchmaterial.SwitchMaterial
+            android:id="@+id/switchTodayDialog"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:text="Показывать сводку на сегодня при запуске" />
+
+        <TextView
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:text="Окно «На сегодня» появится после 07:00, один раз в день"
+            android:textSize="12sp"
+            android:textColor="?android:attr/textColorSecondary"
+            android:layout_marginBottom="16dp" />
+
+        <!-- 🆕 v24.2.9: переключатели отображения цен и количества -->
+        <com.google.android.material.switchmaterial.SwitchMaterial
+            android:id="@+id/switchShowPrice"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:text="Показывать цены" />
+
+        <TextView
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:text="Скрывать цены предметов, папок и вложений во всём каталоге"
+            android:textSize="12sp"
+            android:textColor="?android:attr/textColorSecondary"
+            android:layout_marginBottom="16dp" />
+
+        <com.google.android.material.switchmaterial.SwitchMaterial
+            android:id="@+id/switchShowCount"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:text="Показывать количество" />
+
+        <TextView
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:text="Скрывать количество предметов, папок и вложений во всём каталоге"
+            android:textSize="12sp"
+            android:textColor="?android:attr/textColorSecondary"
+            android:layout_marginBottom="24dp" />
+
+        <!-- ============================================================ -->
+        <!-- 🆕 v24.2.9: СЕКЦИЯ «ГАЛЕРЕЯ НА ПК»                          -->
+        <!-- ============================================================ -->
+        <TextView
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:text="ГАЛЕРЕЯ НА ПК"
+            android:textSize="12sp"
+            android:textStyle="bold"
+            android:textColor="?android:attr/textColorSecondary"
+            android:layout_marginBottom="8dp" />
+
+        <com.google.android.material.switchmaterial.SwitchMaterial
+            android:id="@+id/switchGalleryServer"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:text="Расшарить галерею на ПК" />
+
+        <TextView
+            android:id="@+id/tvGalleryServerHint"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:text="Папка Pictures · порт 8090 · логин baza. Работает через ZeroTier, пока телефон подключён."
+            android:textSize="12sp"
+            android:textColor="?android:attr/textColorSecondary"
+            android:layout_marginBottom="24dp" />
+
+        <!-- ============================================================ -->
+        <!-- 🆕 СЕКЦИЯ: РЕВИЗИЯ -->
+        <!-- ============================================================ -->
+        <TextView
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:text="РЕВИЗИЯ"
+            android:textSize="12sp"
+            android:textStyle="bold"
+            android:textColor="?android:attr/textColorSecondary"
+            android:layout_marginBottom="8dp" />
+
+        <TextView
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:text="Через сколько после последней ревизии помечать предмет как «давно не проверялся»"
+            android:textSize="13sp"
+            android:textColor="?android:attr/textColorPrimary"
+            android:layout_marginBottom="8dp" />
+
+        <Spinner
+            android:id="@+id/spinnerRevisionThreshold"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginBottom="8dp" />
+
+        <TextView
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:text="В списке предметов: 🔴 — ревизия не проводилась, 🟡 — прошло больше выбранного срока. Если ревизия была недавно — строка не показывается."
+            android:textSize="12sp"
+            android:textColor="?android:attr/textColorSecondary"
+            android:layout_marginBottom="24dp" />
+
+        <!-- ============================================================ -->
+        <!-- СЕКЦИЯ: СОРТИРОВКА -->
+        <!-- ============================================================ -->
+        <TextView
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:text="СОРТИРОВКА"
+            android:textSize="12sp"
+            android:textStyle="bold"
+            android:textColor="?android:attr/textColorSecondary"
+            android:layout_marginBottom="8dp" />
+
+        <Spinner
+            android:id="@+id/spinnerSort"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginBottom="24dp" />
+
+        <!-- ============================================================ -->
+        <!-- ИНФОРМАЦИЯ -->
+        <!-- ============================================================ -->
+        <com.google.android.material.card.MaterialCardView
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            app:cardCornerRadius="8dp"
+            app:cardElevation="2dp"
+            app:cardBackgroundColor="#E8F5E9">
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:orientation="vertical"
+                android:padding="16dp">
+
+                <TextView
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:text="🚧 В разработке"
+                    android:textSize="14sp"
+                    android:textStyle="bold"
+                    android:textColor="#2E7D32" />
+
+                <TextView
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:text="Смена языка и уведомления будут активированы в следующих обновлениях. Тёмная тема уже работает."
+                    android:textSize="13sp"
+                    android:textColor="#424242"
+                    android:layout_marginTop="4dp" />
+            </LinearLayout>
+        </com.google.android.material.card.MaterialCardView>
+
+        <!-- Отступ снизу -->
+        <View
+            android:layout_width="match_parent"
+            android:layout_height="16dp" />
+
+    </LinearLayout>
+</ScrollView>
