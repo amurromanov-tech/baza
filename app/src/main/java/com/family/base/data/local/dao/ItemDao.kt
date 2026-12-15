@@ -5,9 +5,11 @@ import com.family.base.data.local.entity.ItemEntity
 
 @Dao
 interface ItemDao {
+
     // ============================================================
     // ОСНОВНЫЕ ОПЕРАЦИИ
     // ============================================================
+
     @Insert
     suspend fun insertItem(item: ItemEntity)
 
@@ -32,6 +34,7 @@ interface ItemDao {
     // ============================================================
     // ЗАПРОСЫ БЕЗ АРХИВА (ДЛЯ ОСНОВНОГО СПИСКА)
     // ============================================================
+
     @Query("SELECT * FROM items WHERE isArchived = 0 AND isDeleted = 0")
     suspend fun getAllItems(): List<ItemEntity>
 
@@ -44,6 +47,7 @@ interface ItemDao {
     // ============================================================
     // ЗАПРОСЫ БЕЗ ФИЛЬТРОВ (ДЛЯ СИНХРОНИЗАЦИИ)
     // ============================================================
+
     @Query("SELECT * FROM items")
     suspend fun getAllItemsRaw(): List<ItemEntity>
 
@@ -53,6 +57,7 @@ interface ItemDao {
     // ============================================================
     // СИНХРОНИЗАЦИЯ
     // ============================================================
+
     @Query("SELECT * FROM items WHERE syncStatus = 'pending'")
     suspend fun getItemsBySyncStatusPending(): List<ItemEntity>
 
@@ -71,6 +76,7 @@ interface ItemDao {
     // ============================================================
     // ВЛОЖЕННОСТЬ (parentItemId) — предмет внутри предмета
     // ============================================================
+
     @Query("""
         SELECT * FROM items 
         WHERE parentItemId = :parentItemId 
@@ -126,12 +132,14 @@ interface ItemDao {
     // ============================================================
     // ОБНОВЛЕНИЕ КОЛИЧЕСТВА
     // ============================================================
+
     @Query("UPDATE items SET quantity = :qty WHERE id = :itemId")
     suspend fun updateQuantity(itemId: String, qty: Int)
 
     // ============================================================
     // АРХИВАЦИЯ
     // ============================================================
+
     @Query("""
         UPDATE items SET 
             isArchived = 1, 
@@ -165,6 +173,7 @@ interface ItemDao {
     // ============================================================
     // ЧАСТИЧНОЕ СПИСАНИЕ (originalId)
     // ============================================================
+
     @Query("SELECT * FROM items WHERE originalId = :originalId AND isArchived = 1 AND isDeleted = 0")
     suspend fun getItemsByOriginalId(originalId: String): List<ItemEntity>
 
@@ -174,6 +183,7 @@ interface ItemDao {
     // ============================================================
     // ЗАЙМ (ВЫДАЧА)
     // ============================================================
+
     @Query("SELECT * FROM items WHERE isLent = 1 AND isArchived = 0 AND isDeleted = 0 ORDER BY lentDate DESC")
     suspend fun getLentItems(): List<ItemEntity>
 
@@ -186,6 +196,7 @@ interface ItemDao {
     // ============================================================
     // СТАТИСТИКА АРХИВА
     // ============================================================
+
     @Query("SELECT SUM(price * quantity) FROM items WHERE isArchived = 1 AND price IS NOT NULL AND isDeleted = 0")
     suspend fun getTotalArchivedSum(): Double?
 
@@ -209,6 +220,7 @@ interface ItemDao {
     // ============================================================
     // СТАТИСТИКА ЗАЙМА
     // ============================================================
+
     @Query("SELECT SUM(price * quantity) FROM items WHERE isLent = 1 AND isArchived = 0 AND price IS NOT NULL AND isDeleted = 0")
     suspend fun getTotalLentSum(): Double?
 
@@ -218,6 +230,7 @@ interface ItemDao {
     // ============================================================
     // ПОИСК ПО ШТРИХ-КОДУ / QR-КОДУ
     // ============================================================
+
     @Query("SELECT * FROM items WHERE barcode = :barcode AND isArchived = 0 AND isDeleted = 0")
     suspend fun getItemsByBarcode(barcode: String): List<ItemEntity>
 
@@ -227,6 +240,7 @@ interface ItemDao {
     // ============================================================
     // ЧЕКИ: ПОИСК ПО НАЗВАНИЮ
     // ============================================================
+
     @Query("""
         SELECT * FROM items
         WHERE isDeleted = 0
@@ -252,6 +266,7 @@ interface ItemDao {
     // ============================================================
     // АУДИТ БАЗЫ
     // ============================================================
+
     @Query("""
         SELECT * FROM items 
         WHERE isArchived = 0 AND isDeleted = 0
@@ -434,6 +449,7 @@ interface ItemDao {
     // ============================================================
     // РЕМОНТ БАЗЫ: ОСИРОТЕВШИЕ ПРЕДМЕТЫ
     // ============================================================
+
     @Query("UPDATE items SET parentId = NULL WHERE parentId = :folderId AND isDeleted = 0")
     suspend fun moveItemsToRoot(folderId: String)
 
@@ -457,6 +473,7 @@ interface ItemDao {
     // ============================================================
     // РЕМОНТ БАЗЫ: ОСИРОТЕВШИЕ ВЛОЖЕННЫЕ
     // ============================================================
+
     @Query("""
         SELECT * FROM items 
         WHERE isArchived = 0 AND isDeleted = 0
@@ -477,6 +494,7 @@ interface ItemDao {
     // ============================================================
     // РЕМОНТ БАЗЫ: НЕПРАВИЛЬНЫЕ imageUrl
     // ============================================================
+
     @Query("SELECT * FROM items WHERE imageUrl IS NOT NULL AND imageUrl != '' AND isDeleted = 0")
     suspend fun getAllItemsWithImageUrl(): List<ItemEntity>
 
@@ -486,6 +504,7 @@ interface ItemDao {
     // ============================================================
     // СЧЁТЧИКИ ДЛЯ СИСТЕМНЫХ ПАПОК
     // ============================================================
+
     @Query("""
         SELECT COUNT(*) FROM items
         WHERE parentId = :folderId
@@ -533,6 +552,7 @@ interface ItemDao {
     // ============================================================
     // СТАТИСТИКА ПАПОК (количество + сумма)
     // ============================================================
+
     @Query("""
         SELECT parentId AS folderId,
                COUNT(*) AS itemCount,
@@ -642,6 +662,7 @@ interface ItemDao {
     // ============================================================
     // ПРОВЕРКА ПАПКИ НА ПУСТОТУ + ОТВЯЗКА АРХИВНЫХ
     // ============================================================
+
     @Query("""
         SELECT COUNT(*) FROM items
         WHERE parentId = :folderId
@@ -679,6 +700,7 @@ interface ItemDao {
     // ============================================================
     // TOMBSTONES
     // ============================================================
+
     @Query("""
         UPDATE items SET
             isDeleted = 1,
@@ -712,6 +734,7 @@ interface ItemDao {
     // ============================================================
     // ПРЕДМЕТЫ С ВЛОЖЕНИЯМИ (для сортировки верхнего блока)
     // ============================================================
+
     @Query("""
         SELECT id FROM items
         WHERE isDeleted = 0
@@ -724,41 +747,74 @@ interface ItemDao {
     suspend fun getItemIdsWithChildren(): List<String>
 
     // ============================================================
-    // 🆕 v24.2.8 (14.12.2026): СТАТИСТИКА ВЛОЖЕНИЙ (ЛЮБАЯ ГЛУБИНА)
+    // 🆕 v24.2.8 (15.12.2026): СТАТИСТИКА ВЛОЖЕНИЙ (ЛЮБАЯ ГЛУБИНА, С УЧЁТОМ ПАПОК)
     // ============================================================
+
     /**
      * Рекурсивно считает количество физических единиц и суммарную
-     * стоимость всех вложений предмета (на любую глубину).
+     * стоимость всех вложений предмета (на любую глубину, до 10 уровней).
+     *
+     * 🆕 Теперь учитывает И предметы внутри предметов, И предметы внутри папок,
+     * вложенных в предмет.
      *
      * Пример:
-     *   📦 Мат. плата (rootItemId)
-     *     📦 Система охлаждения (qty=1, price=2000)
-     *       📦 Радиатор (qty=1, price=800)
-     *       📦 Вентилятор (qty=2, price=500)
+     *   📦 Стол (rootItemId)
+     *     📁 Полка1 (папка, parentItemId = "стол")
+     *           📦 Крупа (parentId = "полка1")
+     *           📦 Чай (parentId = "полка1")
+     *     📁 Полка2 (папка, parentItemId = "стол")
+     *           📦 Мешок (parentId = "полка2")
+     *                 📦 Сахар (parentItemId = "мешок")
      *
-     * Для «Мат. платы» вернёт:
-     *   totalCount = 1 + 1 + 2 = 4
-     *   totalPrice = 2000 + 800 + 2*500 = 3800.0
+     * Для «Стола» вернёт:
+     *   totalCount = 1 (крупа) + 1 (чай) + 1 (мешок) + 1 (сахар) = 4
+     *   totalPrice = сумма цен всех четырёх предметов
      *
      * Если вложений нет — возвращает NestedItemsStats(0, 0.0).
      */
     @Query("""
-        WITH RECURSIVE item_tree(id, quantity, price) AS (
-            SELECT id, quantity, price
-            FROM items
-            WHERE parentItemId = :rootItemId
-              AND isArchived = 0
-              AND isDeleted = 0
+        WITH RECURSIVE
+        descendants(type, id, depth) AS (
+            -- База: прямые дети корневого предмета (и папки, и предметы)
+            SELECT 'folder', id, 0 FROM folders 
+            WHERE parentItemId = :rootItemId AND isDeleted = 0
+            UNION
+            SELECT 'item', id, 0 FROM items 
+            WHERE parentItemId = :rootItemId AND isArchived = 0 AND isDeleted = 0
+            
             UNION ALL
-            SELECT i.id, i.quantity, i.price
-            FROM items i
-            INNER JOIN item_tree it ON i.parentItemId = it.id
-            WHERE i.isArchived = 0 AND i.isDeleted = 0
+            
+            -- Для папок: находим предметы внутри
+            SELECT 'item', i.id, d.depth + 1 FROM descendants d
+            INNER JOIN items i ON d.type = 'folder' AND i.parentId = d.id
+            WHERE i.isDeleted = 0 AND i.isArchived = 0 AND d.depth < 10
+            
+            UNION ALL
+            
+            -- Для папок: находим подпапки внутри
+            SELECT 'folder', f.id, d.depth + 1 FROM descendants d
+            INNER JOIN folders f ON d.type = 'folder' AND f.parentId = d.id
+            WHERE f.isDeleted = 0 AND d.depth < 10
+            
+            UNION ALL
+            
+            -- Для предметов: находим предметы, вложенные в них
+            SELECT 'item', i.id, d.depth + 1 FROM descendants d
+            INNER JOIN items i ON d.type = 'item' AND i.parentItemId = d.id
+            WHERE i.isDeleted = 0 AND i.isArchived = 0 AND d.depth < 10
+            
+            UNION ALL
+            
+            -- Для предметов: находим папки, вложенные в них
+            SELECT 'folder', f.id, d.depth + 1 FROM descendants d
+            INNER JOIN folders f ON d.type = 'item' AND f.parentItemId = d.id
+            WHERE f.isDeleted = 0 AND d.depth < 10
         )
         SELECT
-            COALESCE(SUM(quantity), 0) AS totalCount,
-            COALESCE(SUM(price * quantity), 0.0) AS totalPrice
-        FROM item_tree
+            COALESCE(SUM(i.quantity), 0) AS totalCount,
+            COALESCE(SUM(i.price * i.quantity), 0.0) AS totalPrice
+        FROM (SELECT DISTINCT type, id FROM descendants) d
+        INNER JOIN items i ON d.type = 'item' AND d.id = i.id
     """)
     suspend fun getNestedItemsStats(rootItemId: String): NestedItemsStats
 }
@@ -786,14 +842,14 @@ data class CountryCountRow(
 // ============================================================
 // 🆕 v24.2.8 (14.12.2026): СТАТИСТИКА ВЛОЖЕНИЙ ПРЕДМЕТА
 // ============================================================
+
 /**
  * Результат рекурсивного подсчёта всех вложений предмета.
- *
  * @property totalCount Общее количество физических единиц
- *   (с учётом quantity каждого потомка). Например, если вложен
- *   «Вентилятор» с quantity=2, totalCount увеличится на 2.
+ * (с учётом quantity каждого потомка). Например, если вложен
+ * «Вентилятор» с quantity=2, totalCount увеличится на 2.
  * @property totalPrice Суммарная стоимость всех вложений
- *   (price × quantity для каждого потомка).
+ * (price × quantity для каждого потомка).
  */
 data class NestedItemsStats(
     val totalCount: Int,
