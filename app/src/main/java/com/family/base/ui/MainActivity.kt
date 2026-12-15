@@ -42,6 +42,7 @@ import com.family.base.data.local.entity.FolderEntity
 import com.family.base.data.local.entity.ItemEntity
 import com.family.base.data.local.entity.RecipeEntity
 import com.family.base.data.local.entity.TaskEntity
+import com.family.base.data.model.NestedItemsStats // 🆕 v24.2.8: Импорт статистики вложений
 import com.family.base.databinding.ActivityMainBinding
 import com.family.base.ui.adapter.CatalogAdapter
 import com.family.base.ui.viewmodel.MainViewModel
@@ -60,7 +61,7 @@ import kotlinx.coroutines.withContext
 import java.util.Calendar
 
 class MainActivity : AppCompatActivity() {
-    
+
     private lateinit var binding: ActivityMainBinding
     private lateinit var viewModel: MainViewModel
     private lateinit var adapter: CatalogAdapter
@@ -76,10 +77,9 @@ class MainActivity : AppCompatActivity() {
     private var todayDialogShownInThisResume = false
     private val repeatHandler = Handler(Looper.getMainLooper())
     private var repeatRunnable: Runnable? = null
-    
     // 🆕 v23.4.3: флаг — нужно ли запустить синк после возврата из ZeroTier
     private var pendingSyncAfterZeroTier = false
-    
+
     private val postNotificationsLauncher = registerForActivityResult(
         ActivityResultContracts.RequestPermission()
     ) { granted ->
@@ -95,7 +95,7 @@ class MainActivity : AppCompatActivity() {
             ).show()
         }
     }
-    
+
     private val selectUserLauncher = registerForActivityResult(
         ActivityResultContracts.StartActivityForResult()
     ) { result ->
@@ -108,7 +108,7 @@ class MainActivity : AppCompatActivity() {
             finish()
         }
     }
-    
+
     private val pickFolderImageLauncher = registerForActivityResult(ActivityResultContracts.GetContent()) { uri ->
         uri?.let {
             try {
@@ -122,7 +122,7 @@ class MainActivity : AppCompatActivity() {
             }
         }
     }
-    
+
     private val pickExistingFolderImageLauncher = registerForActivityResult(ActivityResultContracts.GetContent()) { uri ->
         uri?.let {
             try {
@@ -148,7 +148,7 @@ class MainActivity : AppCompatActivity() {
             }
         }
     }
-    
+
     private val barcodeSearchLauncher = registerForActivityResult(
         ActivityResultContracts.StartActivityForResult()
     ) { result ->
@@ -159,7 +159,7 @@ class MainActivity : AppCompatActivity() {
             }
         }
     }
-    
+
     private val itemDetailLauncher = registerForActivityResult(
         ActivityResultContracts.StartActivityForResult()
     ) { result ->
@@ -171,7 +171,7 @@ class MainActivity : AppCompatActivity() {
             }
         }
     }
-    
+
     private val shoppingListLauncher = registerForActivityResult(
         ActivityResultContracts.StartActivityForResult()
     ) { result ->
@@ -187,14 +187,14 @@ class MainActivity : AppCompatActivity() {
             loadSystemFolderCounters()
         }
     }
-    
+
     private val recipeListLauncher = registerForActivityResult(
         ActivityResultContracts.StartActivityForResult()
     ) { result ->
         Logger.log(TAG, "RecipeListActivity result: ${result.resultCode}")
         loadSystemFolderCounters()
     }
-    
+
     private val receiptPreviewLauncher = registerForActivityResult(
         ActivityResultContracts.StartActivityForResult()
     ) { result ->
@@ -213,7 +213,7 @@ class MainActivity : AppCompatActivity() {
             loadSystemFolderCounters()
         }
     }
-    
+
     private val connectFamilyLauncher = registerForActivityResult(
         ActivityResultContracts.StartActivityForResult()
     ) { result ->
@@ -222,7 +222,7 @@ class MainActivity : AppCompatActivity() {
             viewModel.loadContents()
         }
     }
-    
+
     // 🆕 v23.4.3: launcher для открытия ZeroTier
     private val zeroTierLauncher = registerForActivityResult(
         ActivityResultContracts.StartActivityForResult()
@@ -249,11 +249,10 @@ class MainActivity : AppCompatActivity() {
             }
         }
     }
-    
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         Logger.log(TAG, "=== MainActivity onCreate START ===")
-        
         try {
             binding = ActivityMainBinding.inflate(layoutInflater)
             setContentView(binding.root)
@@ -261,7 +260,7 @@ class MainActivity : AppCompatActivity() {
             Logger.log(TAG, "CRITICAL: Failed to inflate layout", e)
             return
         }
-        
+
         Logger.init(applicationContext)
         tokenStorage = TokenStorage(this)
         viewModel = BaseApplication.mainViewModel
@@ -269,22 +268,22 @@ class MainActivity : AppCompatActivity() {
         if (pendingRootFolderType != null) {
             Logger.log(TAG, "onCreate: requested open_root_folder=$pendingRootFolderType")
         }
-        
+
         try {
             val appLifecycleObserver = AppLifecycleObserver(viewModel)
             ProcessLifecycleOwner.get().lifecycle.addObserver(appLifecycleObserver)
         } catch (e: Exception) {
             Logger.log(TAG, "Error registering AppLifecycleObserver", e)
         }
-        
+
         val publicKey = tokenStorage.getPublicKey()
         if (publicKey == null) {
             connectFamilyLauncher.launch(Intent(this, ConnectFamilyActivity::class.java))
         }
-        
+
         setSupportActionBar(binding.toolbar)
         supportActionBar?.setDisplayHomeAsUpEnabled(false)
-        
+
         pathTextView = TextView(this).apply {
             text = "BAZA"
             textSize = 18f
@@ -294,7 +293,7 @@ class MainActivity : AppCompatActivity() {
         }
         supportActionBar?.setCustomView(pathTextView)
         supportActionBar?.displayOptions = ActionBar.DISPLAY_SHOW_CUSTOM
-        
+
         adapter = CatalogAdapter(
             onFolderClick = { folder ->
                 when (folder.systemKey) {
@@ -370,10 +369,10 @@ class MainActivity : AppCompatActivity() {
             },
             onItemLongClick = { item -> showItemContextMenu(item) }
         )
-        
+
         binding.rvCatalog.layoutManager = LinearLayoutManager(this)
         binding.rvCatalog.adapter = adapter
-        
+
         viewModel.currentEntries.observe(this) { entries ->
             adapter.submitList(entries)
             updatePathTitle()
@@ -394,7 +393,7 @@ class MainActivity : AppCompatActivity() {
                 Snackbar.make(binding.root, message, Snackbar.LENGTH_LONG).show()
             }
         }
-        
+
         binding.btnAddFolder.setOnClickListener { showCreateFolderDialog() }
         binding.btnAddItem.setOnClickListener {
             val intent = Intent(this, AddItemActivity::class.java)
@@ -422,16 +421,16 @@ class MainActivity : AppCompatActivity() {
                 }
             )
         }
-        
+
         viewModel.navigateToFolder(null)
         updateSearchIcon(viewModel.searchQueryLiveData.value)
-        
+
         if (tokenStorage.getPublicKey() != null && tokenStorage.getCurrentUser() == null) {
             launchSelectUserIfNeeded()
         }
-        
+
         maybeRequestPostNotifications()
-        
+
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() {
                 val searchActive = !viewModel.getSearchQuery().isNullOrEmpty()
@@ -461,7 +460,7 @@ class MainActivity : AppCompatActivity() {
             }
         })
     }
-    
+
     // ============================================================
     // 🆕 v23.4.3: УМНАЯ КНОПКА СИНКА С ПРОВЕРКОЙ ZEROTIER
     // ============================================================
@@ -485,7 +484,7 @@ class MainActivity : AppCompatActivity() {
             openZeroTier()
         }
     }
-    
+
     private fun isZeroTierInstalled(): Boolean {
         return try {
             packageManager.getPackageInfo(ZEROTIER_PACKAGE, 0)
@@ -494,7 +493,7 @@ class MainActivity : AppCompatActivity() {
             false
         }
     }
-    
+
     private fun isVpnConnected(): Boolean {
         return try {
             val connectivityManager = getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
@@ -512,7 +511,7 @@ class MainActivity : AppCompatActivity() {
             false
         }
     }
-    
+
     private fun openZeroTier() {
         try {
             val intent = packageManager.getLaunchIntentForPackage(ZEROTIER_PACKAGE)
@@ -528,7 +527,7 @@ class MainActivity : AppCompatActivity() {
             Toast.makeText(this, "Ошибка открытия ZeroTier: ${e.message}", Toast.LENGTH_SHORT).show()
         }
     }
-    
+
     private fun showZeroTierNotInstalledDialog() {
         AlertDialog.Builder(this)
             .setTitle("⚠️ Необходимо подключение к ПК")
@@ -550,7 +549,7 @@ class MainActivity : AppCompatActivity() {
             .setNegativeButton("Отмена", null)
             .show()
     }
-    
+
     private fun maybeRequestPostNotifications() {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
             Logger.log(TAG, "maybeRequestPostNotifications: Android < 13, no permission needed")
@@ -578,7 +577,7 @@ class MainActivity : AppCompatActivity() {
             Logger.log(TAG, "maybeRequestPostNotifications: launch error: ${e.message}")
         }
     }
-    
+
     private fun loadSystemFolderCounters() {
         lifecycleScope.launch {
             try {
@@ -617,7 +616,7 @@ class MainActivity : AppCompatActivity() {
             }
         }
     }
-    
+
     private fun loadFolderStats() {
         lifecycleScope.launch {
             try {
@@ -642,12 +641,42 @@ class MainActivity : AppCompatActivity() {
                 }
                 adapter.setFolderStats(statsMap)
                 adapter.setPurchasesStats(purchasesStats)
+                
+                // 🆕 v24.2.8: Загрузка статистики вложений для предметов
+                loadNestedItemStats()
             } catch (e: Exception) {
                 Logger.log(TAG, "loadFolderStats error: ${e.message}")
             }
         }
     }
-    
+
+    // 🆕 v24.2.8: Загрузка статистики вложенных предметов
+    private fun loadNestedItemStats() {
+        lifecycleScope.launch {
+            try {
+                val statsMap = withContext(Dispatchers.IO) {
+                    // Получаем список ID предметов, у которых есть дети (вложения)
+                    val parentIds = db.itemDao().getItemIdsWithChildren()
+                    val map = mutableMapOf<String, NestedItemsStats>()
+                    
+                    // Для каждого ID запрашиваем рекурсивную статистику через CTE
+                    for (id in parentIds) {
+                        val stats = db.itemDao().getNestedItemsStats(id)
+                        if (stats != null && stats.totalCount > 0) {
+                            map[id] = stats
+                        }
+                    }
+                    map
+                }
+                
+                // Передаём карту в адаптер для обновления UI
+                adapter.setNestedItemStats(statsMap)
+            } catch (e: Exception) {
+                Logger.log(TAG, "loadNestedItemStats error: ${e.message}")
+            }
+        }
+    }
+
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         Logger.log(TAG, "onNewIntent called")
@@ -658,7 +687,7 @@ class MainActivity : AppCompatActivity() {
             pendingRootFolderType = type
         }
     }
-    
+
     private fun handlePendingRootFolder() {
         val type = pendingRootFolderType ?: return
         pendingRootFolderType = null
@@ -692,7 +721,7 @@ class MainActivity : AppCompatActivity() {
             }
         }
     }
-    
+
     override fun onResume() {
         super.onResume()
         viewModel.loadContents()
@@ -703,20 +732,20 @@ class MainActivity : AppCompatActivity() {
             maybeShowTodayDialog()
         }
     }
-    
+
     override fun onPause() {
         super.onPause()
         stopSyncAnimation()
         todayDialogShownInThisResume = false
     }
-    
+
     override fun onDestroy() {
         super.onDestroy()
         stopSyncAnimation()
         hideProgressJob?.cancel()
         stopRepeat()
     }
-    
+
     private suspend fun maybeShowTodayDialog() {
         try {
             if (!TaskReminderPreferences.isTodayDialogEnabled(this)) {
@@ -757,7 +786,7 @@ class MainActivity : AppCompatActivity() {
             Logger.log(TAG, "maybeShowTodayDialog error: ${e.message}", e)
         }
     }
-    
+
     private suspend fun showTodayTasksDialog(onOpenTasks: (() -> Unit)? = null): Boolean {
         return try {
             val now = System.currentTimeMillis()
@@ -780,7 +809,7 @@ class MainActivity : AppCompatActivity() {
             false
         }
     }
-    
+
     private fun showHomeTasksSystemMenu(folder: FolderEntity) {
         val items = arrayOf(
             "📅 Показать сводку на сегодня",
@@ -807,7 +836,7 @@ class MainActivity : AppCompatActivity() {
             .setNegativeButton("Отмена", null)
             .show()
     }
-    
+
     private fun launchSelectUserIfNeeded() {
         if (tokenStorage.getCurrentUser() == null) {
             Logger.log(TAG, "No user selected, launching SelectUserActivity")
@@ -818,7 +847,7 @@ class MainActivity : AppCompatActivity() {
             }
         }
     }
-    
+
     private fun updateSyncProgressCard(progress: SyncProgress) {
         hideProgressJob?.cancel()
         val icon = when (progress.phase) {
@@ -860,7 +889,7 @@ class MainActivity : AppCompatActivity() {
             }
         }
     }
-    
+
     private fun hideSyncProgressCard() {
         if (binding.syncProgressCard.visibility != View.VISIBLE) return
         binding.syncProgressCard.animate()
@@ -874,21 +903,21 @@ class MainActivity : AppCompatActivity() {
             }
             .start()
     }
-    
+
     private fun updatePathTitle() {
         pathTextView?.text = viewModel.currentPath.value ?: "BAZA"
     }
-    
+
     private fun navigateToFolder(folder: FolderEntity) {
         viewModel.navigateToFolder(folder.id)
     }
-    
+
     private fun openItemDetail(item: ItemEntity) {
         val intent = Intent(this, ItemDetailActivity::class.java)
         intent.putExtra("item_id", item.id)
         itemDetailLauncher.launch(intent)
     }
-    
+
     private fun showSearchDialog() {
         val container = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -950,7 +979,7 @@ class MainActivity : AppCompatActivity() {
         }
         dialog.show()
     }
-    
+
     private fun searchByBarcode(barcode: String) {
         lifecycleScope.launch {
             try {
@@ -984,7 +1013,7 @@ class MainActivity : AppCompatActivity() {
             }
         }
     }
-    
+
     private fun showCreateFolderDialog() {
         val editText = EditText(this)
         editText.hint = "Название папки"
@@ -1005,7 +1034,7 @@ class MainActivity : AppCompatActivity() {
             .setNegativeButton("Отмена") { _, _ -> newFolderImageBytes = null }
             .show()
     }
-    
+
     private fun createFolderWithImage(name: String) {
         lifecycleScope.launch {
             try {
@@ -1033,7 +1062,7 @@ class MainActivity : AppCompatActivity() {
             }
         }
     }
-    
+
     private fun showFolderContextMenu(folder: FolderEntity) {
         if (folder.isSystem) {
             Toast.makeText(this, "Системная папка — действия недоступны", Toast.LENGTH_SHORT).show()
@@ -1067,7 +1096,7 @@ class MainActivity : AppCompatActivity() {
             }
             .show()
     }
-    
+
     private fun showItemContextMenu(item: ItemEntity) {
         val canDelete = AppUser.canDelete(tokenStorage.getCurrentUser())
         val items = if (canDelete) {
@@ -1097,7 +1126,7 @@ class MainActivity : AppCompatActivity() {
             }
             .show()
     }
-    
+
     private fun showArchiveBlockedDialog(item: ItemEntity, message: String) {
         AlertDialog.Builder(this)
             .setTitle("⚠️ Нельзя архивировать")
@@ -1114,7 +1143,7 @@ class MainActivity : AppCompatActivity() {
             .setNegativeButton("Отмена", null)
             .show()
     }
-    
+
     private fun showWriteOffOrArchiveDialog(item: ItemEntity) {
         if (item.quantity <= 1) {
             showWriteOffReasonDialog(item, item.quantity.coerceAtLeast(1))
@@ -1122,7 +1151,7 @@ class MainActivity : AppCompatActivity() {
             showWriteOffCountDialog(item)
         }
     }
-    
+
     private fun getWriteOffNoun(item: ItemEntity): String {
         return when (item.itemType) {
             "food" -> "продукт"
@@ -1131,19 +1160,19 @@ class MainActivity : AppCompatActivity() {
             else -> "предмет"
         }
     }
-    
+
     private fun getWriteOffTitle(item: ItemEntity): String {
         val shortName = if (item.name.length > 30) item.name.take(30) + "…" else item.name
         val noun = getWriteOffNoun(item)
         return "Списать $noun: $shortName"
     }
-    
+
     private fun getMoveTitle(item: ItemEntity): String {
         val shortName = if (item.name.length > 30) item.name.take(30) + "…" else item.name
         val noun = getWriteOffNoun(item)
         return "Переместить $noun: $shortName"
     }
-    
+
     private fun showWriteOffCountDialog(item: ItemEntity) {
         val stepper = buildStepperLayout(item.quantity, withCheckAll = false)
         AlertDialog.Builder(this)
@@ -1165,7 +1194,7 @@ class MainActivity : AppCompatActivity() {
             .setOnDismissListener { stopRepeat() }
             .show()
     }
-    
+
     private fun showWriteOffReasonDialog(item: ItemEntity, count: Int) {
         val noun = getWriteOffNoun(item)
         val totalQty = item.quantity
@@ -1208,7 +1237,7 @@ class MainActivity : AppCompatActivity() {
             .setNegativeButton("Отмена", null)
             .show()
     }
-    
+
     private fun showMoveItemDialog(item: ItemEntity) {
         if (item.quantity <= 1) {
             openMoveFolderPicker(item, 1)
@@ -1234,7 +1263,7 @@ class MainActivity : AppCompatActivity() {
             .setOnDismissListener { stopRepeat() }
             .show()
     }
-    
+
     private fun openMoveFolderPicker(item: ItemEntity, count: Int) {
         Logger.log(
             TAG,
@@ -1259,7 +1288,7 @@ class MainActivity : AppCompatActivity() {
             }
         )
     }
-    
+
     private class StepperResult(
         val container: LinearLayout,
         val editText: EditText,
@@ -1270,7 +1299,7 @@ class MainActivity : AppCompatActivity() {
     ) {
         fun getValue(): Int = editText.text.toString().toIntOrNull() ?: 1
     }
-    
+
     @SuppressLint("ClickableViewAccessibility")
     private fun buildStepperLayout(maxQty: Int, withCheckAll: Boolean): StepperResult {
         val container = LinearLayout(this).apply {
@@ -1353,7 +1382,7 @@ class MainActivity : AppCompatActivity() {
         }
         return result
     }
-    
+
     @SuppressLint("ClickableViewAccessibility")
     private fun setupRepeatButton(view: View, action: () -> Unit) {
         view.setOnTouchListener { v, event ->
@@ -1379,12 +1408,12 @@ class MainActivity : AppCompatActivity() {
             }
         }
     }
-    
+
     private fun stopRepeat() {
         repeatRunnable?.let { repeatHandler.removeCallbacks(it) }
         repeatRunnable = null
     }
-    
+
     private fun showArchiveDialog(item: ItemEntity) {
         val reasons = arrayOf(
             "🧴 Израсходовано",
@@ -1412,7 +1441,7 @@ class MainActivity : AppCompatActivity() {
             .setNegativeButton("Отмена", null)
             .show()
     }
-    
+
     private fun showArchiveNoteDialog(item: ItemEntity, reason: String) {
         val editText = EditText(this)
         editText.hint = "Комментарий (необязательно)"
@@ -1431,7 +1460,7 @@ class MainActivity : AppCompatActivity() {
             .setNegativeButton("Отмена", null)
             .show()
     }
-    
+
     private fun showRenameFolderDialog(folder: FolderEntity) {
         if (folder.isSystem) {
             Toast.makeText(this, "Системную папку нельзя переименовать", Toast.LENGTH_SHORT).show()
@@ -1447,7 +1476,7 @@ class MainActivity : AppCompatActivity() {
             .setNegativeButton("Отмена", null)
             .show()
     }
-    
+
     private fun confirmDeleteFolder(folder: FolderEntity) {
         if (!AppUser.canDelete(tokenStorage.getCurrentUser())) {
             Toast.makeText(this, "Удалять может только Алексей", Toast.LENGTH_SHORT).show()
@@ -1493,7 +1522,7 @@ class MainActivity : AppCompatActivity() {
             }
         }
     }
-    
+
     private fun changeFolderImage(folder: FolderEntity) {
         if (folder.isSystem) {
             Toast.makeText(this, "Системную папку нельзя менять", Toast.LENGTH_SHORT).show()
@@ -1502,7 +1531,7 @@ class MainActivity : AppCompatActivity() {
         currentFolderForImage = folder
         pickExistingFolderImageLauncher.launch("image/*")
     }
-    
+
     private fun showFolderStats(folder: FolderEntity) {
         if (folder.isSystem) {
             lifecycleScope.launch {
@@ -1536,7 +1565,7 @@ class MainActivity : AppCompatActivity() {
             }
         }
     }
-    
+
     private fun showMoveFolderDialog(folder: FolderEntity) {
         if (folder.isSystem) {
             Toast.makeText(this, "Системную папку нельзя переместить", Toast.LENGTH_SHORT).show()
@@ -1575,7 +1604,7 @@ class MainActivity : AppCompatActivity() {
             }
         }
     }
-    
+
     private suspend fun collectDescendantIds(folderId: String): Set<String> {
         val result = mutableSetOf<String>()
         val stack = ArrayDeque<String>()
@@ -1591,14 +1620,14 @@ class MainActivity : AppCompatActivity() {
         }
         return result
     }
-    
+
     private fun editItem(item: ItemEntity) {
         val intent = Intent(this, ItemDetailActivity::class.java)
         intent.putExtra("item_id", item.id)
         intent.putExtra("edit_mode", true)
         itemDetailLauncher.launch(intent)
     }
-    
+
     private fun confirmDeleteItem(item: ItemEntity) {
         if (!AppUser.canDelete(tokenStorage.getCurrentUser())) {
             Toast.makeText(this, "Удалять может только Алексей", Toast.LENGTH_SHORT).show()
@@ -1642,14 +1671,14 @@ class MainActivity : AppCompatActivity() {
             }
         }
     }
-    
+
     private fun showItemHistory(item: ItemEntity) {
         val intent = Intent(this, ItemDetailActivity::class.java)
         intent.putExtra("item_id", item.id)
         intent.putExtra("show_history", true)
         itemDetailLauncher.launch(intent)
     }
-    
+
     private fun updateSearchIcon(query: String?) {
         if (query.isNullOrEmpty()) {
             binding.btnSearch.setImageResource(R.drawable.ic_search)
@@ -1659,7 +1688,7 @@ class MainActivity : AppCompatActivity() {
             binding.btnSearch.setOnClickListener { viewModel.clearSearch() }
         }
     }
-    
+
     private fun updateSyncStatusIcon(status: SyncStatus) {
         when (status) {
             SyncStatus.SYNCING -> {
@@ -1680,7 +1709,7 @@ class MainActivity : AppCompatActivity() {
             }
         }
     }
-    
+
     private fun startSyncAnimation() {
         if (syncRotationAnim == null) {
             syncRotationAnim = RotateAnimation(
@@ -1696,11 +1725,11 @@ class MainActivity : AppCompatActivity() {
         }
         binding.ivSyncStatus.startAnimation(syncRotationAnim)
     }
-    
+
     private fun stopSyncAnimation() {
         binding.ivSyncStatus.clearAnimation()
     }
-    
+
     companion object {
         private const val KEY_POST_NOTIFICATIONS_ASKED = "post_notifications_asked"
         // 🆕 v23.4.3: package name ZeroTier One
