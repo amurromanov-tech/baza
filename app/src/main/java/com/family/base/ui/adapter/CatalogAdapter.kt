@@ -66,9 +66,9 @@ class CatalogAdapter(
     private var folderStats: Map<String, FolderStatsRow> = emptyMap()
     private var purchasesStats: FolderStatsRow? = null
 
-    // 🆕 v24.2.8 (15.12.2026): Карта статистики вложений по ID предмета.
+    // 🆕 v24.2.8: Карта статистики вложений по ID предмета.
     // Ключ — id предмета-контейнера, значение — рекурсивная статистика
-    // всех его потомков (включая предметы внутри вложенных папок).
+    // всех его потомков.
     private var nestedItemStats: Map<String, NestedItemsStats> = emptyMap()
 
     /**
@@ -107,8 +107,8 @@ class CatalogAdapter(
         notifyDataSetChanged()
     }
 
-    // 🆕 v24.2.8 (15.12.2026): Метод для обновления статистики вложений.
-    // Вызывается из MainActivity.loadNestedItemStats() после загрузки данных.
+    // 🆕 v24.2.8: Метод для обновления статистики вложений.
+    // Вызывается из MainActivity после загрузки данных.
     fun setNestedItemStats(stats: Map<String, NestedItemsStats>) {
         if (nestedItemStats == stats) return
         nestedItemStats = stats
@@ -332,9 +332,8 @@ class CatalogAdapter(
         }
     }
 
-    // 🆕 v24.2.8 (15.12.2026): краткое склонение для вложений.
-    // Всегда возвращает «шт.» — это универсально для 1/2/5 и экономит место в UI.
-    // Не путается с pluralItems() (который возвращает «предмет/предмета/предметов»).
+    // 🆕 v24.2.8: краткое склонение для вложений — всегда «шт.»,
+    // чтобы не путать с pluralItems() («предмет/предмета/предметов»).
     private fun pluralItemsShort(n: Int): String {
         return "шт."
     }
@@ -385,8 +384,8 @@ class CatalogAdapter(
             infoParts.add("${formatMoney(entry.price)} ₽")
         }
 
-        // 🆕 v24.2.8 (15.12.2026): строка о вложениях (если есть).
-        // Формат: «📦 4 шт. · 💰 1 523 ₽» — как у папок, но с «шт.» вместо «предметов».
+        // 🆕 v24.2.8: строка о вложениях (если есть).
+        // Формат: «📦 11 шт. · 💰 1 523 ₽» — как у папок, но с «шт.».
         val nested = nestedItemStats[entry.id]
         if (nested != null && nested.totalCount > 0) {
             val countText = "📦 ${nested.totalCount} ${pluralItemsShort(nested.totalCount)}"
