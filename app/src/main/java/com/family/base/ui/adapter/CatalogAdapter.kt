@@ -57,9 +57,10 @@ class CatalogAdapter(
     private var nestedItemStats: Map<String, NestedItemsStats> = emptyMap()
 
     // 🆕 v24.2.9: глобальные переключатели отображения.
-    // По умолчанию true — чтобы не ломать UI у существующих пользователей.
-    private var showPrice: Boolean = true
-    private var showCount: Boolean = true
+    // По умолчанию false — каталог открывается «чистым», без цен и количества.
+    // Реальные значения подтягиваются из DisplayPreferences в MainActivity.onResume().
+    private var showPrice: Boolean = false
+    private var showCount: Boolean = false
 
     private var cachedRevisionWarningDays: Int? = null
 
