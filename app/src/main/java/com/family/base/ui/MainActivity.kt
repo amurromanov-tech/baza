@@ -38,7 +38,7 @@ import com.family.base.R
 import com.family.base.data.TokenStorage
 import com.family.base.data.local.AppDatabase
 import com.family.base.data.local.dao.FolderStatsRow
-import com.family.base.data.local.dao.NestedItemsStats // 🆕 v24.2.8: Импорт статистики вложений
+import com.family.base.data.local.dao.NestedItemsStats
 import com.family.base.data.local.entity.FolderEntity
 import com.family.base.data.local.entity.ItemEntity
 import com.family.base.data.local.entity.RecipeEntity
@@ -49,6 +49,7 @@ import com.family.base.ui.viewmodel.MainViewModel
 import com.family.base.ui.viewmodel.SyncPhase
 import com.family.base.ui.viewmodel.SyncProgress
 import com.family.base.util.AppLifecycleObserver
+import com.family.base.util.DisplayPreferences // 🆕 v24.2.9: Импорт настроек отображения
 import com.family.base.util.ImageUtils
 import com.family.base.util.Logger
 import com.family.base.util.TaskReminderPreferences
@@ -77,7 +78,6 @@ class MainActivity : AppCompatActivity() {
     private var todayDialogShownInThisResume = false
     private val repeatHandler = Handler(Looper.getMainLooper())
     private var repeatRunnable: Runnable? = null
-    // 🆕 v23.4.3: флаг — нужно ли запустить синк после возврата из ZeroTier
     private var pendingSyncAfterZeroTier = false
 
     private val postNotificationsLauncher = registerForActivityResult(
@@ -223,7 +223,6 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    // 🆕 v23.4.3: launcher для открытия ZeroTier
     private val zeroTierLauncher = registerForActivityResult(
         ActivityResultContracts.StartActivityForResult()
     ) { result ->
@@ -341,7 +340,6 @@ class MainActivity : AppCompatActivity() {
                             }
                         )
                     }
-                    // 🆕 v23.4.9: «📁 Файловый менеджер» → FileManagerActivity
                     FolderEntity.SYSTEM_KEY_FILE_MANAGER -> {
                         Logger.log(TAG, "onFolderClick: opening FileManagerActivity")
                         startActivity(Intent(this, FileManagerActivity::class.java))
@@ -387,7 +385,6 @@ class MainActivity : AppCompatActivity() {
                 hideSyncProgressCard()
             }
         }
-        // 🆕 v23.4.3: показ сообщения о результате синка (Snackbar)
         viewModel.syncResultMessage.observe(this) { message ->
             if (!message.isNullOrEmpty()) {
                 Snackbar.make(binding.root, message, Snackbar.LENGTH_LONG).show()
@@ -403,7 +400,6 @@ class MainActivity : AppCompatActivity() {
         binding.btnHome.setOnClickListener { viewModel.navigateToRoot() }
         binding.btnUp.setOnClickListener { viewModel.navigateUp() }
         binding.btnSearch.setOnClickListener { showSearchDialog() }
-        // 🆕 v23.4.3: умная кнопка синка с проверкой ZeroTier
         binding.btnForceSync.setOnClickListener {
             handleSyncButtonClick()
         }
@@ -461,9 +457,6 @@ class MainActivity : AppCompatActivity() {
         })
     }
 
-    // ============================================================
-    // 🆕 v23.4.3: УМНАЯ КНОПКА СИНКА С ПРОВЕРКОЙ ZEROTIER
-    // ============================================================
     private fun handleSyncButtonClick() {
         Logger.log(TAG, "handleSyncButtonClick: checking ZeroTier status")
         val isZeroTierInstalled = isZeroTierInstalled()
@@ -641,8 +634,6 @@ class MainActivity : AppCompatActivity() {
                 }
                 adapter.setFolderStats(statsMap)
                 adapter.setPurchasesStats(purchasesStats)
-                
-                // 🆕 v24.2.8 (15.12.2026): Загрузка статистики вложений для предметов
                 loadNestedItemStats()
             } catch (e: Exception) {
                 Logger.log(TAG, "loadFolderStats error: ${e.message}")
@@ -650,19 +641,12 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    // 🆕 v24.2.8 (15.12.2026): Загрузка статистики вложенных предметов
-    // Вызывается из loadFolderStats() после загрузки статистики папок.
-    // Получает список ID предметов со вложениями, для каждого запрашивает
-    // рекурсивную статистику (через CTE в ItemDao) и передаёт карту в адаптер.
     private fun loadNestedItemStats() {
         lifecycleScope.launch {
             try {
                 val statsMap = withContext(Dispatchers.IO) {
-                    // Получаем список ID предметов, у которых есть дети (вложения)
                     val parentIds = db.itemDao().getItemIdsWithChildren()
                     val map = mutableMapOf<String, NestedItemsStats>()
-                    
-                    // Для каждого ID запрашиваем рекурсивную статистику через CTE
                     for (id in parentIds) {
                         val stats = db.itemDao().getNestedItemsStats(id)
                         if (stats.totalCount > 0) {
@@ -671,13 +655,21 @@ class MainActivity : AppCompatActivity() {
                     }
                     map
                 }
-                
-                // Передаём карту в адаптер для обновления UI
                 adapter.setNestedItemStats(statsMap)
             } catch (e: Exception) {
                 Logger.log(TAG, "loadNestedItemStats error: ${e.message}")
             }
         }
+    }
+
+    // 🆕 v24.2.9: Загрузить настройки отображения и передать в адаптер.
+    // Вызывается в onResume() — чтобы при возврате из AppSettingsActivity
+    // каталог сразу перерисовался с новыми настройками.
+    private fun loadDisplaySettings() {
+        val showPrice = DisplayPreferences.isShowPrice(this)
+        val showCount = DisplayPreferences.isShowCount(this)
+        adapter.setDisplayPreferences(showPrice, showCount)
+        Logger.log(TAG, "loadDisplaySettings: showPrice=$showPrice, showCount=$showCount")
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -730,6 +722,7 @@ class MainActivity : AppCompatActivity() {
         viewModel.loadContents()
         handlePendingRootFolder()
         loadSystemFolderCounters()
+        loadDisplaySettings() // 🆕 v24.2.9: применить настройки отображения
         lifecycleScope.launch {
             delay(300)
             maybeShowTodayDialog()
@@ -1735,7 +1728,6 @@ class MainActivity : AppCompatActivity() {
 
     companion object {
         private const val KEY_POST_NOTIFICATIONS_ASKED = "post_notifications_asked"
-        // 🆕 v23.4.3: package name ZeroTier One
         private const val ZEROTIER_PACKAGE = "com.zerotier.one"
     }
 }
