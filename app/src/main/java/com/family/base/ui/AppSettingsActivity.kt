@@ -19,6 +19,7 @@ import com.family.base.BaseApplication
 import com.family.base.databinding.ActivityAppSettingsBinding
 import com.family.base.server.GalleryServerService
 import com.family.base.ui.adapter.CatalogAdapter
+import com.family.base.util.DisplayPreferences // 🆕 v24.2.9: Импорт настроек отображения
 import com.family.base.util.Logger
 import com.family.base.util.TaskReminderPreferences
 
@@ -45,6 +46,10 @@ class AppSettingsActivity : AppCompatActivity() {
 
     /** 🆕 v24.2.9: аналогичная защита для тумблера галереи. */
     private var suppressGalleryListener = false
+
+    // 🆕 v24.2.9: защита от рекурсии для новых переключателей отображения
+    private var suppressPriceListener = false
+    private var suppressCountListener = false
 
     /**
      * 🆕 Порог ревизии: человекочитаемые варианты и соответствующие дни.
@@ -108,6 +113,7 @@ class AppSettingsActivity : AppCompatActivity() {
         setupNotificationsSwitch()
         setupTodayDialogSwitch()
         setupGalleryServerSwitch()
+        setupDisplaySwitches() // 🆕 v24.2.9: Инициализация переключателей отображения
         loadSettings()
 
         Logger.log(TAG, "=== AppSettingsActivity onCreate FINISHED ===")
@@ -191,6 +197,36 @@ class AppSettingsActivity : AppCompatActivity() {
             TAG,
             "loadGalleryServerSetting: enabled=$enabled, running=${GalleryServerService.isRunning}"
         )
+    }
+
+    // ============================================================
+    // 🆕 v24.2.9: ПЕРЕКЛЮЧАТЕЛИ ОТОБРАЖЕНИЯ (ЦЕНЫ И КОЛИЧЕСТВО)
+    // ============================================================
+
+    private fun setupDisplaySwitches() {
+        binding.switchShowPrice.setOnCheckedChangeListener { _, isChecked ->
+            if (suppressPriceListener) return@setOnCheckedChangeListener
+            Logger.log(TAG, "Show price toggled: $isChecked")
+            DisplayPreferences.setShowPrice(this, isChecked)
+        }
+
+        binding.switchShowCount.setOnCheckedChangeListener { _, isChecked ->
+            if (suppressCountListener) return@setOnCheckedChangeListener
+            Logger.log(TAG, "Show count toggled: $isChecked")
+            DisplayPreferences.setShowCount(this, isChecked)
+        }
+    }
+
+    private fun loadDisplaySettings() {
+        suppressPriceListener = true
+        binding.switchShowPrice.isChecked = DisplayPreferences.isShowPrice(this)
+        suppressPriceListener = false
+
+        suppressCountListener = true
+        binding.switchShowCount.isChecked = DisplayPreferences.isShowCount(this)
+        suppressCountListener = false
+
+        Logger.log(TAG, "Display settings loaded")
     }
 
     // ============================================================
@@ -475,6 +511,9 @@ class AppSettingsActivity : AppCompatActivity() {
 
             // 🆕 v24.2.9: сервер галереи
             loadGalleryServerSetting()
+
+            // 🆕 v24.2.9: отображение цен и количества
+            loadDisplaySettings()
 
             // Язык
             val savedLanguage = prefs.getString("language", "Русский")
