@@ -13,6 +13,7 @@ import com.family.base.R
 import com.family.base.data.local.dao.FolderStatsRow
 import com.family.base.data.local.entity.FolderEntity
 import com.family.base.data.local.entity.ItemEntity
+import com.family.base.data.model.NestedItemsStats // 🆕 v24.2.8: Импорт статистики вложений
 import com.family.base.ui.FullscreenImageActivity
 import com.family.base.util.ImageUtils
 import java.text.DecimalFormat
@@ -25,32 +26,13 @@ class CatalogAdapter(
     private val onFolderLongClick: (FolderEntity) -> Unit,
     private val onItemLongClick: (ItemEntity) -> Unit
 ) : RecyclerView.Adapter<CatalogAdapter.ViewHolder>() {
-    
+
     companion object {
-        /** 🆕 Ключ в SharedPreferences для порога «давно не было ревизии», в днях. */
         const val PREF_REVISION_WARNING_DAYS = "revision_warning_days"
-        /** 🆕 Порог по умолчанию — 1 год. */
         const val DEFAULT_REVISION_WARNING_DAYS = 365
         private const val DAY_MS = 24L * 60 * 60 * 1000
     }
-    
-    /**
-     * 🆕 v16.0.14: счётчики для системных папок.
-     * Один общий объект вместо одного Int — чтобы каждая системная папка
-     * показывала СВОЁ число:
-     *  - home_tasks     → активные задачи;
-     *  - purchases      → предметы в «Покупках» рекурсивно (v17.0.9);
-     *  - shopping_list  → предметы в корне «Списка покупок» («купить»).
-     *
-     * 🆕 v20.4.9: для «🖼️ Галерея» счётчик не нужен (фото на Диске,
-     * не в БД). Поле galleryPhotos оставлено на будущее.
-     *
-     * 🆕 v21.1.0: для «Рецептов» счётчик берётся из recipes (source = "user" / "ai").
-     * Сейчас не заполняется — покажем статичный текст «Открыть рецепты».
-     *
-     * 🆕 v23.4.9: для «📁 Файловый менеджер» счётчик не нужен —
-     * содержимое живёт на ПК через ZeroTier/WebDAV, не в БД.
-     */
+
     data class SystemFolderCounters(
         val homeTasksActive: Int = 0,
         val purchasesItems: Int = 0,
@@ -59,69 +41,69 @@ class CatalogAdapter(
         val recipesAiCount: Int = 0,
         val recipesMyCount: Int = 0
     )
-    
+
     private var items: List<Any> = emptyList()
     private var systemFolderCounters: SystemFolderCounters = SystemFolderCounters()
     private var folderStats: Map<String, FolderStatsRow> = emptyMap()
     private var purchasesStats: FolderStatsRow? = null
     
-    /**
-     * 🆕 Кеш порога ревизии, чтобы не читать SharedPreferences на каждый bind.
-     * Заполняется лениво при первом bindItem и сбрасывается через
-     * [invalidateRevisionThreshold] (если пользователь поменял настройку).
-     */
+    // 🆕 v24.2.8: Карта статистики вложенных предметов по ID предмета
+    private var nestedItemStats: Map<String, NestedItemsStats> = emptyMap()
+
     private var cachedRevisionWarningDays: Int? = null
-    
+
     private val moneyFormat: DecimalFormat by lazy {
         val symbols = DecimalFormatSymbols(Locale.getDefault())
         symbols.groupingSeparator = ' '
         DecimalFormat("#,##0.##", symbols)
     }
-    
+
     fun submitList(newItems: List<Any>) {
         items = newItems
         notifyDataSetChanged()
     }
-    
+
     fun setSystemFolderCounters(counters: SystemFolderCounters) {
         if (systemFolderCounters == counters) return
         systemFolderCounters = counters
         notifyDataSetChanged()
     }
-    
+
     fun setFolderStats(stats: Map<String, FolderStatsRow>) {
         if (folderStats == stats) return
         folderStats = stats
         notifyDataSetChanged()
     }
-    
+
     fun setPurchasesStats(stats: FolderStatsRow?) {
         if (purchasesStats == stats) return
         purchasesStats = stats
         notifyDataSetChanged()
     }
-    
-    /**
-     * 🆕 Сбросить кеш порога ревизии и перерисовать список.
-     * Вызывается после изменения настройки в AppSettingsActivity
-     * (если экран каталога уже открыт).
-     */
+
+    // 🆕 v24.2.8: Метод для обновления статистики вложений в адаптере
+    fun setNestedItemStats(stats: Map<String, NestedItemsStats>) {
+        if (nestedItemStats == stats) return
+        nestedItemStats = stats
+        notifyDataSetChanged()
+    }
+
     fun invalidateRevisionThreshold() {
         cachedRevisionWarningDays = null
         notifyDataSetChanged()
     }
-    
+
     @Deprecated("Используй setSystemFolderCounters")
     fun setSystemFolderTaskCount(count: Int) {
         setSystemFolderCounters(systemFolderCounters.copy(homeTasksActive = count))
     }
-    
+
     override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): ViewHolder {
         val view = LayoutInflater.from(parent.context)
             .inflate(R.layout.item_catalog_entry, parent, false)
         return ViewHolder(view)
     }
-    
+
     override fun onBindViewHolder(holder: ViewHolder, position: Int) {
         val entry = items[position]
         when (entry) {
@@ -129,19 +111,16 @@ class CatalogAdapter(
             is ItemEntity -> bindItem(holder, entry)
         }
     }
-    
+
     // ============================================================
     // ПАПКА
     // ============================================================
-    
     private fun bindFolder(holder: ViewHolder, entry: FolderEntity) {
         val context = holder.itemView.context
         holder.icon.load(null)
         holder.icon.setOnClickListener(null)
-        
-        // 🆕 Папки ревизию не проходят — строка скрыта всегда.
         holder.revisionInfo.visibility = View.GONE
-        
+
         if (entry.isSystem) {
             bindSystemFolder(holder, entry)
         } else {
@@ -163,11 +142,10 @@ class CatalogAdapter(
                 context.resources.getColor(R.color.colorNormal, context.theme)
             )
         }
-        
         holder.itemView.setOnClickListener { onFolderClick(entry) }
         holder.itemView.setOnLongClickListener { onFolderLongClick(entry); true }
     }
-    
+
     private fun buildFolderInfoText(folderId: String): String {
         val stats = folderStats[folderId] ?: return ""
         if (stats.itemCount <= 0) return ""
@@ -175,17 +153,9 @@ class CatalogAdapter(
         if (stats.totalPrice <= 0.0) return countPart
         return "$countPart · 💰 ${formatMoney(stats.totalPrice)} ₽"
     }
-    
-    /**
-     * Отрисовка системной папки по её systemKey.
-     *
-     * 🆕 v20.4.9: ветка SYSTEM_KEY_GALLERY.
-     * 🆕 v21.1.0: ветки SYSTEM_KEY_RECIPES / SYSTEM_KEY_RECIPES_AI / SYSTEM_KEY_RECIPES_MY.
-     * 🆕 v23.4.9: ветка SYSTEM_KEY_FILE_MANAGER.
-     */
+
     private fun bindSystemFolder(holder: ViewHolder, entry: FolderEntity) {
         val context = holder.itemView.context
-        
         when (entry.systemKey) {
             FolderEntity.SYSTEM_KEY_HOME_TASKS -> {
                 holder.icon.load(R.drawable.ic_home) {
@@ -194,13 +164,8 @@ class CatalogAdapter(
                 }
                 holder.name.text = entry.name
                 val n = systemFolderCounters.homeTasksActive
-                holder.info.text = if (n > 0) {
-                    "📋 $n активных"
-                } else {
-                    "📋 Нет активных задач"
-                }
+                holder.info.text = if (n > 0) "📋 $n активных" else "📋 Нет активных задач"
             }
-            
             FolderEntity.SYSTEM_KEY_PURCHASES -> {
                 holder.icon.load(R.drawable.ic_purchases_receipt) {
                     placeholder(R.drawable.ic_purchases_receipt)
@@ -215,7 +180,6 @@ class CatalogAdapter(
                     else -> "🛒 $n ${pluralItems(n)}"
                 }
             }
-            
             FolderEntity.SYSTEM_KEY_SHOPPING_LIST -> {
                 holder.icon.load(R.drawable.ic_shopping_list_cart) {
                     placeholder(R.drawable.ic_shopping_list_cart)
@@ -223,13 +187,8 @@ class CatalogAdapter(
                 }
                 holder.name.text = entry.name
                 val n = systemFolderCounters.shoppingListItems
-                holder.info.text = if (n > 0) {
-                    "🛒 $n ${pluralItems(n)}"
-                } else {
-                    "🛒 Пусто"
-                }
+                holder.info.text = if (n > 0) "🛒 $n ${pluralItems(n)}" else "🛒 Пусто"
             }
-            
             FolderEntity.SYSTEM_KEY_GALLERY -> {
                 holder.icon.load(R.drawable.ic_gallery) {
                     placeholder(R.drawable.ic_gallery)
@@ -238,7 +197,6 @@ class CatalogAdapter(
                 holder.name.text = entry.name
                 holder.info.text = "📷 Открыть фотоархив"
             }
-            
             FolderEntity.SYSTEM_KEY_RECIPES -> {
                 holder.icon.load(R.drawable.ic_folder_default) {
                     placeholder(R.drawable.ic_folder_default)
@@ -252,7 +210,6 @@ class CatalogAdapter(
                     else -> "🍳 ИИ: $aiCount · Мои: $myCount"
                 }
             }
-            
             FolderEntity.SYSTEM_KEY_RECIPES_AI -> {
                 holder.icon.load(R.drawable.ic_folder_default) {
                     placeholder(R.drawable.ic_folder_default)
@@ -260,13 +217,8 @@ class CatalogAdapter(
                 }
                 holder.name.text = entry.name
                 val n = systemFolderCounters.recipesAiCount
-                holder.info.text = if (n > 0) {
-                    "🤖 $n ${pluralRecipes(n)}"
-                } else {
-                    "🤖 Спросить, что приготовить"
-                }
+                holder.info.text = if (n > 0) "🤖 $n ${pluralRecipes(n)}" else "🤖 Спросить, что приготовить"
             }
-            
             FolderEntity.SYSTEM_KEY_RECIPES_MY -> {
                 holder.icon.load(R.drawable.ic_folder_default) {
                     placeholder(R.drawable.ic_folder_default)
@@ -274,17 +226,8 @@ class CatalogAdapter(
                 }
                 holder.name.text = entry.name
                 val n = systemFolderCounters.recipesMyCount
-                holder.info.text = if (n > 0) {
-                    "📝 $n ${pluralRecipes(n)}"
-                } else {
-                    "📝 Добавить свой рецепт"
-                }
+                holder.info.text = if (n > 0) "📝 $n ${pluralRecipes(n)}" else "📝 Добавить свой рецепт"
             }
-            
-            // 🆕 v23.4.9: «📁 Файловый менеджер» (ПК через ZeroTier/WebDAV).
-            // Иконка — ic_folder_default (как у «Рецептов»), т.к. пользователь
-            // сказал использовать существующую. Счётчик не нужен: содержимое
-            // живёт на ПК через ZeroTier/WebDAV, не в БД.
             FolderEntity.SYSTEM_KEY_FILE_MANAGER -> {
                 holder.icon.load(R.drawable.ic_folder_default) {
                     placeholder(R.drawable.ic_folder_default)
@@ -293,7 +236,6 @@ class CatalogAdapter(
                 holder.name.text = entry.name
                 holder.info.text = "📁 Открыть файлы с ПК"
             }
-            
             else -> {
                 holder.icon.load(R.drawable.ic_home) {
                     placeholder(R.drawable.ic_home)
@@ -303,14 +245,13 @@ class CatalogAdapter(
                 holder.info.text = ""
             }
         }
-        
         holder.expiryInfo.visibility = View.GONE
         holder.lentInfo.visibility = View.GONE
         holder.colorBar.setBackgroundColor(
             context.resources.getColor(R.color.colorPrimary, context.theme)
         )
     }
-    
+
     private fun pluralItems(n: Int): String {
         val mod10 = n % 10
         val mod100 = n % 100
@@ -320,7 +261,7 @@ class CatalogAdapter(
             else -> "предметов"
         }
     }
-    
+
     private fun pluralRecipes(n: Int): String {
         val mod10 = n % 10
         val mod100 = n % 100
@@ -330,7 +271,12 @@ class CatalogAdapter(
             else -> "рецептов"
         }
     }
-    
+
+    // 🆕 v24.2.8: Склонение для вложений (возвращает "шт." для краткости)
+    private fun pluralItemsShort(n: Int): String {
+        return "шт."
+    }
+
     private fun formatMoney(value: Double): String {
         return try {
             if (value == value.toLong().toDouble()) {
@@ -342,15 +288,13 @@ class CatalogAdapter(
             value.toString()
         }
     }
-    
+
     // ============================================================
     // ПРЕДМЕТ
     // ============================================================
-    
     private fun bindItem(holder: ViewHolder, entry: ItemEntity) {
         val context = holder.itemView.context
         holder.icon.load(null)
-        
         val localFile = ImageUtils.getLocalImageFile(context, entry.id)
         if (localFile != null && localFile.exists()) {
             holder.icon.load(localFile) {
@@ -369,7 +313,6 @@ class CatalogAdapter(
             holder.icon.load(R.drawable.ic_item_default)
             holder.icon.setOnClickListener(null)
         }
-        
         holder.name.text = entry.name
         
         val infoParts = mutableListOf<String>()
@@ -379,8 +322,19 @@ class CatalogAdapter(
         if (entry.price != null && entry.price != 0.0) {
             infoParts.add("${formatMoney(entry.price)} ₽")
         }
-        holder.info.text = infoParts.joinToString("  •  ")
         
+        // 🆕 v24.2.8: строка о вложениях (если есть)
+        val nested = nestedItemStats[entry.id]
+        if (nested != null && nested.totalCount > 0) {
+            val countText = "📦 ${nested.totalCount} ${pluralItemsShort(nested.totalCount)}"
+            val priceTextNested = if (nested.totalPrice > 0.0) {
+                " · 💰 ${formatMoney(nested.totalPrice)} ₽"
+            } else ""
+            infoParts.add("$countText$priceTextNested")
+        }
+
+        holder.info.text = infoParts.joinToString("  •  ")
+
         if (entry.isExpired) {
             holder.expiryInfo.visibility = View.VISIBLE
             holder.expiryInfo.text = "⚠️ Просрочен"
@@ -396,7 +350,7 @@ class CatalogAdapter(
         } else {
             holder.expiryInfo.visibility = View.GONE
         }
-        
+
         if (entry.isLent && !entry.lentTo.isNullOrEmpty()) {
             holder.lentInfo.visibility = View.VISIBLE
             var text = "🤝 У ${entry.lentTo}"
@@ -407,10 +361,9 @@ class CatalogAdapter(
         } else {
             holder.lentInfo.visibility = View.GONE
         }
-        
-        // 🆕 Ревизия: показываем только проблему (🔴/🟡).
+
         bindRevision(holder, entry)
-        
+
         val colorRes = when {
             entry.isLent -> android.R.color.holo_orange_light
             entry.isExpired -> R.color.colorExpired
@@ -420,27 +373,15 @@ class CatalogAdapter(
         holder.colorBar.setBackgroundColor(
             context.resources.getColor(colorRes, context.theme)
         )
-        
         holder.itemView.setOnClickListener { onItemClick(entry) }
         holder.itemView.setOnLongClickListener { onItemLongClick(entry); true }
     }
-    
-    /**
-     * 🆕 Ревизия: показываем статус ТОЛЬКО если есть проблема.
-     *
-     *  - lastRevisionDate == null → «🔴 Ревизия не проводилась»
-     *  - прошло > порога дней      → «🟡 Ревизия: N мес./г. назад»
-     *  - иначе (всё ок)            → строка скрыта
-     *
-     * Порог читается из SharedPreferences (revision_warning_days),
-     * по умолчанию 365 дней. Кешируется в cachedRevisionWarningDays.
-     */
+
     private fun bindRevision(holder: ViewHolder, entry: ItemEntity) {
         val context = holder.itemView.context
         val thresholdDays = getRevisionWarningDays(context)
         val thresholdMs = thresholdDays.toLong() * DAY_MS
         val last = entry.lastRevisionDate
-        
         if (last == null || last <= 0L) {
             holder.revisionInfo.visibility = View.VISIBLE
             holder.revisionInfo.text = "🔴 Ревизия не проводилась"
@@ -449,24 +390,18 @@ class CatalogAdapter(
             )
             return
         }
-        
         val ageMs = System.currentTimeMillis() - last
         if (ageMs <= thresholdMs) {
-            // Ревизия была недавно — не шумим.
             holder.revisionInfo.visibility = View.GONE
             return
         }
-        
         holder.revisionInfo.visibility = View.VISIBLE
         holder.revisionInfo.text = "🟡 Ревизия: ${formatRevisionAge(ageMs)} назад"
         holder.revisionInfo.setTextColor(
             context.resources.getColor(android.R.color.holo_orange_dark, context.theme)
         )
     }
-    
-    /**
-     * 🆕 Прочитать порог ревизии из SharedPreferences (с кешем).
-     */
+
     private fun getRevisionWarningDays(context: android.content.Context): Int {
         cachedRevisionWarningDays?.let { return it }
         val days = try {
@@ -481,10 +416,7 @@ class CatalogAdapter(
         cachedRevisionWarningDays = days
         return days
     }
-    
-    /**
-     * 🆕 Человекочитаемый возраст ревизии: «8 мес.», «1 г. 3 мес.», «2 г.».
-     */
+
     private fun formatRevisionAge(ageMs: Long): String {
         val totalDays = (ageMs / DAY_MS).toInt().coerceAtLeast(0)
         val years = totalDays / 365
@@ -496,9 +428,9 @@ class CatalogAdapter(
             else -> "$totalDays дн."
         }
     }
-    
+
     override fun getItemCount(): Int = items.size
-    
+
     inner class ViewHolder(view: View) : RecyclerView.ViewHolder(view) {
         val icon: ImageView = view.findViewById(R.id.icon)
         val name: TextView = view.findViewById(R.id.name)
