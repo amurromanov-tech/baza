@@ -8,7 +8,8 @@ import com.family.base.BaseApplication
  * Глобальные переключатели, влияющие на список предметов, папок и вложений.
  *
  * Хранится в SharedPreferences (BaseApplication.PREFS_NAME).
- * По умолчанию оба значения true (чтобы не сломать существующий UI у пользователей).
+ * По умолчанию оба значения false — каталог открывается «чистым»,
+ * без цен и количества. Пользователь сам включает нужное в настройках.
  */
 object DisplayPreferences {
 
@@ -21,7 +22,7 @@ object DisplayPreferences {
      */
     fun isShowPrice(context: Context): Boolean {
         return context.getSharedPreferences(BaseApplication.PREFS_NAME, Context.MODE_PRIVATE)
-            .getBoolean(KEY_SHOW_PRICE, true)
+            .getBoolean(KEY_SHOW_PRICE, false) // 🆕 по умолчанию выключено
     }
 
     fun setShowPrice(context: Context, value: Boolean) {
@@ -37,7 +38,7 @@ object DisplayPreferences {
      */
     fun isShowCount(context: Context): Boolean {
         return context.getSharedPreferences(BaseApplication.PREFS_NAME, Context.MODE_PRIVATE)
-            .getBoolean(KEY_SHOW_COUNT, true)
+            .getBoolean(KEY_SHOW_COUNT, false) // 🆕 по умолчанию выключено
     }
 
     fun setShowCount(context: Context, value: Boolean) {
