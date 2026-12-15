@@ -38,11 +38,11 @@ import com.family.base.R
 import com.family.base.data.TokenStorage
 import com.family.base.data.local.AppDatabase
 import com.family.base.data.local.dao.FolderStatsRow
+import com.family.base.data.local.dao.NestedItemsStats // 🆕 v24.2.8: Импорт статистики вложений
 import com.family.base.data.local.entity.FolderEntity
 import com.family.base.data.local.entity.ItemEntity
 import com.family.base.data.local.entity.RecipeEntity
 import com.family.base.data.local.entity.TaskEntity
-import com.family.base.data.model.NestedItemsStats // 🆕 v24.2.8: Импорт статистики вложений
 import com.family.base.databinding.ActivityMainBinding
 import com.family.base.ui.adapter.CatalogAdapter
 import com.family.base.ui.viewmodel.MainViewModel
@@ -642,7 +642,7 @@ class MainActivity : AppCompatActivity() {
                 adapter.setFolderStats(statsMap)
                 adapter.setPurchasesStats(purchasesStats)
                 
-                // 🆕 v24.2.8: Загрузка статистики вложений для предметов
+                // 🆕 v24.2.8 (15.12.2026): Загрузка статистики вложений для предметов
                 loadNestedItemStats()
             } catch (e: Exception) {
                 Logger.log(TAG, "loadFolderStats error: ${e.message}")
@@ -650,7 +650,10 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    // 🆕 v24.2.8: Загрузка статистики вложенных предметов
+    // 🆕 v24.2.8 (15.12.2026): Загрузка статистики вложенных предметов
+    // Вызывается из loadFolderStats() после загрузки статистики папок.
+    // Получает список ID предметов со вложениями, для каждого запрашивает
+    // рекурсивную статистику (через CTE в ItemDao) и передаёт карту в адаптер.
     private fun loadNestedItemStats() {
         lifecycleScope.launch {
             try {
@@ -662,7 +665,7 @@ class MainActivity : AppCompatActivity() {
                     // Для каждого ID запрашиваем рекурсивную статистику через CTE
                     for (id in parentIds) {
                         val stats = db.itemDao().getNestedItemsStats(id)
-                        if (stats != null && stats.totalCount > 0) {
+                        if (stats.totalCount > 0) {
                             map[id] = stats
                         }
                     }
