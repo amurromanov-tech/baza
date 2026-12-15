@@ -11,10 +11,10 @@ import coil.load
 import com.family.base.BaseApplication
 import com.family.base.R
 import com.family.base.data.local.dao.FolderStatsRow
-import com.family.base.data.local.dao.NestedItemsStats // 🆕 v24.2.8: Импорт статистики вложений
 import com.family.base.data.local.entity.FolderEntity
 import com.family.base.data.local.entity.ItemEntity
 import com.family.base.ui.FullscreenImageActivity
+import com.family.base.util.DisplayPreferences // 🆕 v24.2.9: Импорт настроек отображения
 import com.family.base.util.ImageUtils
 import java.text.DecimalFormat
 import java.text.DecimalFormatSymbols
@@ -66,10 +66,10 @@ class CatalogAdapter(
     private var folderStats: Map<String, FolderStatsRow> = emptyMap()
     private var purchasesStats: FolderStatsRow? = null
 
-    // 🆕 v24.2.8: Карта статистики вложений по ID предмета.
-    // Ключ — id предмета-контейнера, значение — рекурсивная статистика
-    // всех его потомков.
-    private var nestedItemStats: Map<String, NestedItemsStats> = emptyMap()
+    // 🆕 v24.2.9: глобальные переключатели отображения.
+    // По умолчанию true — чтобы не ломать UI у существующих пользователей.
+    private var showPrice: Boolean = true
+    private var showCount: Boolean = true
 
     /**
      * 🆕 Кеш порога ревизии, чтобы не читать SharedPreferences на каждый bind.
@@ -107,11 +107,12 @@ class CatalogAdapter(
         notifyDataSetChanged()
     }
 
-    // 🆕 v24.2.8: Метод для обновления статистики вложений.
-    // Вызывается из MainActivity после загрузки данных.
-    fun setNestedItemStats(stats: Map<String, NestedItemsStats>) {
-        if (nestedItemStats == stats) return
-        nestedItemStats = stats
+    // 🆕 v24.2.9: обновить глобальные настройки отображения и перерисовать список.
+    // Вызывается из MainActivity при onResume() и после изменения настроек.
+    fun setDisplayPreferences(showPrice: Boolean, showCount: Boolean) {
+        if (this.showPrice == showPrice && this.showCount == showCount) return
+        this.showPrice = showPrice
+        this.showCount = showCount
         notifyDataSetChanged()
     }
 
@@ -179,12 +180,20 @@ class CatalogAdapter(
         holder.itemView.setOnLongClickListener { onFolderLongClick(entry); true }
     }
 
+    // 🆕 v24.2.9: учитываем showCount и showPrice при формировании строки папки.
+    // Если оба выключены — возвращаем пустую строку.
     private fun buildFolderInfoText(folderId: String): String {
         val stats = folderStats[folderId] ?: return ""
         if (stats.itemCount <= 0) return ""
-        val countPart = "📦 ${stats.itemCount} ${pluralItems(stats.itemCount)}"
-        if (stats.totalPrice <= 0.0) return countPart
-        return "$countPart · 💰 ${formatMoney(stats.totalPrice)} ₽"
+
+        val parts = mutableListOf<String>()
+        if (showCount) {
+            parts.add("📦 ${stats.itemCount} ${pluralItems(stats.itemCount)}")
+        }
+        if (showPrice && stats.totalPrice > 0.0) {
+            parts.add("💰 ${formatMoney(stats.totalPrice)} ₽")
+        }
+        return parts.joinToString(" · ")
     }
 
     /**
@@ -193,6 +202,8 @@ class CatalogAdapter(
      * 🆕 v20.4.9: ветка SYSTEM_KEY_GALLERY.
      * 🆕 v21.1.0: ветки SYSTEM_KEY_RECIPES / SYSTEM_KEY_RECIPES_AI / SYSTEM_KEY_RECIPES_MY.
      * 🆕 v23.4.9: ветка SYSTEM_KEY_FILE_MANAGER.
+     * 🆕 v24.2.9: ветка SYSTEM_KEY_PURCHASES — учитывает showCount/showPrice.
+     *   «Список покупок», «Домашние дела», «Рецепты» — НЕ трогаем.
      */
     private fun bindSystemFolder(holder: ViewHolder, entry: FolderEntity) {
         val context = holder.itemView.context
@@ -210,6 +221,7 @@ class CatalogAdapter(
                     "📋 Нет активных задач"
                 }
             }
+            // 🆕 v24.2.9: «Покупки» — цена и количество зависят от настроек.
             FolderEntity.SYSTEM_KEY_PURCHASES -> {
                 holder.icon.load(R.drawable.ic_purchases_receipt) {
                     placeholder(R.drawable.ic_purchases_receipt)
@@ -218,12 +230,21 @@ class CatalogAdapter(
                 holder.name.text = entry.name
                 val n = systemFolderCounters.purchasesItems
                 val total = purchasesStats?.totalPrice ?: 0.0
+
+                val parts = mutableListOf<String>()
+                if (showCount && n > 0) {
+                    parts.add("🛒 $n ${pluralItems(n)}")
+                }
+                if (showPrice && total > 0.0) {
+                    parts.add("💰 ${formatMoney(total)} ₽")
+                }
+
                 holder.info.text = when {
-                    n <= 0 -> "🛒 Пусто"
-                    total > 0.0 -> "🛒 $n ${pluralItems(n)} · 💰 ${formatMoney(total)} ₽"
-                    else -> "🛒 $n ${pluralItems(n)}"
+                    parts.isEmpty() -> "🛒 Пусто"
+                    else -> parts.joinToString(" · ")
                 }
             }
+            // 🆕 v24.2.9: «Список покупок» — НЕ трогаем (показываем всегда).
             FolderEntity.SYSTEM_KEY_SHOPPING_LIST -> {
                 holder.icon.load(R.drawable.ic_shopping_list_cart) {
                     placeholder(R.drawable.ic_shopping_list_cart)
@@ -332,12 +353,6 @@ class CatalogAdapter(
         }
     }
 
-    // 🆕 v24.2.8: краткое склонение для вложений — всегда «шт.»,
-    // чтобы не путать с pluralItems() («предмет/предмета/предметов»).
-    private fun pluralItemsShort(n: Int): String {
-        return "шт."
-    }
-
     private fun formatMoney(value: Double): String {
         return try {
             if (value == value.toLong().toDouble()) {
@@ -377,22 +392,31 @@ class CatalogAdapter(
         holder.name.text = entry.name
 
         val infoParts = mutableListOf<String>()
-        if (entry.quantity > 1) {
+
+        // 🆕 v24.2.9: количество показываем только если включено showCount.
+        if (showCount && entry.quantity > 1) {
             infoParts.add("×${entry.quantity}")
         }
-        if (entry.price != null && entry.price != 0.0) {
+
+        // 🆕 v24.2.9: цену показываем только если включено showPrice.
+        if (showPrice && entry.price != null && entry.price != 0.0) {
             infoParts.add("${formatMoney(entry.price)} ₽")
         }
 
-        // 🆕 v24.2.8: строка о вложениях (если есть).
-        // Формат: «📦 11 шт. · 💰 1 523 ₽» — как у папок, но с «шт.».
+        // 🆕 v24.2.8 + v24.2.9: вложения.
+        // 📦 — только если showCount, 💰 — только если showPrice.
         val nested = nestedItemStats[entry.id]
         if (nested != null && nested.totalCount > 0) {
-            val countText = "📦 ${nested.totalCount} ${pluralItemsShort(nested.totalCount)}"
-            val priceText = if (nested.totalPrice > 0.0) {
-                " · 💰 ${formatMoney(nested.totalPrice)} ₽"
-            } else ""
-            infoParts.add("$countText$priceText")
+            val nestedParts = mutableListOf<String>()
+            if (showCount) {
+                nestedParts.add("📦 ${nested.totalCount} шт.")
+            }
+            if (showPrice && nested.totalPrice > 0.0) {
+                nestedParts.add("💰 ${formatMoney(nested.totalPrice)} ₽")
+            }
+            if (nestedParts.isNotEmpty()) {
+                infoParts.add(nestedParts.joinToString(" · "))
+            }
         }
 
         holder.info.text = infoParts.joinToString("  •  ")
