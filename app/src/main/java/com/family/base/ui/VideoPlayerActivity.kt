@@ -1,14 +1,15 @@
 package com.family.base.ui
 
 import android.Manifest
+import android.app.Activity
 import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
-import android.view.Gravity
 import android.view.GestureDetector
+import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
 import android.widget.FrameLayout
@@ -17,6 +18,7 @@ import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ProgressBar
 import android.widget.Toast
+import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
@@ -43,15 +45,17 @@ import kotlin.math.abs
  *
  * 🆕 v20.5.15: кнопка «💾 Сохранить видео» (только для галереи).
  * 🆕 v24.1.11: стриминг с WebDAV — EXTRA_AUTH_HEADER (Basic Auth).
- * 🆕 v24.1.12: ПЛЕЙЛИСТ. Плеер принимает список видео текущей папки:
- *  - свайп влево / вправо — следующее / предыдущее видео;
- *  - автопереход к следующему по окончании (штатное поведение ExoPlayer);
- *  - в подзаголовке тулбара — «3 из 14»;
- *  - одиночный режим (EXTRA_URL без списка) сохранён — галерея работает как раньше.
+ * 🆕 v24.1.12: ПЛЕЙЛИСТ папки — свайп влево/вправо, автопереход, «N из M».
+ * 🆕 v24.2.9: ДЕЙСТВИЯ ИЗ ПРОСМОТРА (долгое нажатие по экрану).
  *
- * Жизненный цикл:
- *  - onStart: инициализируем ExoPlayer.
- *  - onStop: release() — обязательно, иначе утечка и звук в фоне.
+ *   Долгое нажатие — меню:
+ *    - в «📱 Галерее телефона»: «📤 Отправить на ПК…», «📁 Переместить в папку…», «🗑 Удалить»;
+ *    - в папке ПК: «📥 Скачать в галерею…», «📁 Переместить в папку ПК…»,
+ *      «💾 Скачать в Загрузки», «🗑 Удалить на ПК».
+ *
+ *   Выбранное действие возвращается в FileManagerActivity через setResult()
+ *   (EXTRA_RESULT_ACTION / EXTRA_RESULT_PATH / EXTRA_RESULT_IS_LOCAL),
+ *   после чего плеер закрывается. Копирование/удаление делает менеджер.
  */
 class VideoPlayerActivity : AppCompatActivity() {
 
@@ -63,10 +67,7 @@ class VideoPlayerActivity : AppCompatActivity() {
         // 🆕 v20.5.15: путь на Диске — для «Сохранить видео».
         const val EXTRA_GALLERY_PATH = "video_gallery_path"
 
-        /**
-         * 🆕 v24.1.11: заголовок авторизации для источника (WebDAV).
-         * Пример: "Basic base64(baza:пароль)". Необязательный.
-         */
+        /** 🆕 v24.1.11: заголовок авторизации для источника (WebDAV). */
         const val EXTRA_AUTH_HEADER = "video_auth_header"
 
         // 🆕 v24.1.12: плейлист (видео текущей папки файлового менеджера).
@@ -74,22 +75,28 @@ class VideoPlayerActivity : AppCompatActivity() {
         const val EXTRA_TITLES = "video_titles"          // ArrayList<String> имена
         const val EXTRA_START_INDEX = "video_start_index" // Int
 
+        // 🆕 v24.2.9: контекст для действий
+        const val EXTRA_IS_LOCAL = "video_is_local"
+        const val EXTRA_SOURCE_PATHS = "video_source_paths"
+
+        // 🆕 v24.2.9: результат для FileManagerActivity
+        const val EXTRA_RESULT_ACTION = "result_action"
+        const val EXTRA_RESULT_PATH = "result_path"
+        const val EXTRA_RESULT_IS_LOCAL = "result_is_local"
+
+        const val ACTION_COPY = "copy"
+        const val ACTION_MOVE = "move"
+        const val ACTION_DELETE = "delete"
+        const val ACTION_DOWNLOAD = "download"
+
         private const val TAG = "VideoPlayerActivity"
 
         private const val REQ_WRITE_STORAGE = 1002
 
-        /**
-         * 🆕 v24.1.11: таймауты для HTTP-источника.
-         * Файлы по ZeroTier идут медленно — на стандартных значениях
-         * плеер отваливается на буферизации.
-         */
         private const val HTTP_CONNECT_TIMEOUT_MS = 15_000
         private const val HTTP_READ_TIMEOUT_MS = 60_000
 
-        /** 🆕 v24.1.12: минимальная длина свайпа для переключения (dp). */
         private const val SWIPE_MIN_DISTANCE_DP = 90f
-
-        /** 🆕 v24.1.12: минимальная скорость свайпа (px/сек). */
         private const val SWIPE_MIN_VELOCITY = 250f
     }
 
@@ -99,28 +106,25 @@ class VideoPlayerActivity : AppCompatActivity() {
     private var videoUrl: String? = null
     private var videoTitle: String? = null
     private var videoMime: String? = null
-
-    /** 🆕 v20.5.15: путь на Диске — для сохранения оригинала. */
     private var galleryPath: String? = null
-
-    /** 🆕 v24.1.11: заголовок Basic Auth для WebDAV (null — не нужен). */
     private var authHeader: String? = null
 
-    /** 🆕 v24.1.12: плейлист — URL и имена файлов. */
     private var playUrls: List<String> = emptyList()
     private var playTitles: List<String> = emptyList()
     private var startIndex: Int = 0
 
-    /** 🆕 v24.1.12: распознавание свайпов. */
+    /** 🆕 v24.2.9: откуда открыто и реальные пути файлов (для действий). */
+    private var isLocalSource: Boolean = false
+    private var sourcePaths: List<String> = emptyList()
+    private var currentSourcePath: String? = null
+
     private var gestureDetector: GestureDetector? = null
 
-    /** 🆕 v20.5.15: репозиторий и панель сохранения. */
     private lateinit var repository: GalleryRepository
     private var bottomPanel: LinearLayout? = null
     private var btnSave: ImageButton? = null
     private var saveProgress: ProgressBar? = null
 
-    /** 🆕 v20.5.15: защита от двойного нажатия «Сохранить». */
     private var isSaving = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -144,22 +148,27 @@ class VideoPlayerActivity : AppCompatActivity() {
         galleryPath = intent.getStringExtra(EXTRA_GALLERY_PATH)
         authHeader = intent.getStringExtra(EXTRA_AUTH_HEADER)
 
-        // 🆕 v24.1.12: плейлист папки (если передан — играем его).
+        isLocalSource = intent.getBooleanExtra(EXTRA_IS_LOCAL, false)
+
         val listFromIntent = intent.getStringArrayListExtra(EXTRA_PLAYLIST)
         val titlesFromIntent = intent.getStringArrayListExtra(EXTRA_TITLES)
+        val pathsFromIntent = intent.getStringArrayListExtra(EXTRA_SOURCE_PATHS)
         if (!listFromIntent.isNullOrEmpty()) {
             playUrls = listFromIntent
             playTitles = titlesFromIntent ?: emptyList()
+            sourcePaths = pathsFromIntent ?: emptyList()
             startIndex = intent.getIntExtra(EXTRA_START_INDEX, 0)
                 .coerceIn(0, playUrls.size - 1)
             videoUrl = playUrls.getOrNull(startIndex) ?: videoUrl
         }
 
+        currentSourcePath = sourcePaths.getOrNull(startIndex)
+
         Logger.log(
             TAG,
             "onCreate: url=$videoUrl, title=$videoTitle, mime=$videoMime, " +
                 "path=$galleryPath, auth=${if (authHeader.isNullOrEmpty()) "нет" else "есть"}, " +
-                "playlist=${playUrls.size}, startIndex=$startIndex"
+                "playlist=${playUrls.size}, startIndex=$startIndex, local=$isLocalSource"
         )
 
         if (videoUrl.isNullOrEmpty()) {
@@ -178,20 +187,28 @@ class VideoPlayerActivity : AppCompatActivity() {
         Logger.log(TAG, "=== VideoPlayerActivity onCreate FINISHED ===")
     }
 
-    /**
-     * 🆕 v24.1.12: горизонтальный свайп — следующее / предыдущее видео.
-     * Вертикальные и обычные касания не перехватываем (контролы работают).
-     */
+    // ============================================================
+    // ЖЕСТЫ: СВАЙП (ЛИСТАНИЕ) + ДОЛГОЕ НАЖАТИЕ (МЕНЮ)
+    // ============================================================
+
     private fun setupGestures() {
         val minDistance = dp(SWIPE_MIN_DISTANCE_DP.toInt()).toFloat()
 
         gestureDetector = GestureDetector(this, object : GestureDetector.SimpleOnGestureListener() {
-            override fun onDown(e: MotionEvent): Boolean = false
+            /**
+             * true — обязательно, иначе GestureDetector не распознает
+             * ни fling, ни long press.
+             */
+            override fun onDown(e: MotionEvent): Boolean = true
 
             /**
-             * ⚠️ В GestureDetector второй аргумент e2 помечен @NonNull,
-             * поэтому в Kotlin он НЕ nullable: MotionEvent, а не MotionEvent?.
+             * 🆕 v24.2.9: долгое нажатие → меню действий.
              */
+            override fun onLongPress(e: MotionEvent) {
+                Logger.log(TAG, "long press на видео")
+                showViewerActions()
+            }
+
             override fun onFling(
                 e1: MotionEvent?,
                 e2: MotionEvent,
@@ -203,7 +220,6 @@ class VideoPlayerActivity : AppCompatActivity() {
                 val deltaX = e2.x - e1.x
                 val deltaY = e2.y - e1.y
 
-                // Только явно горизонтальный и достаточно быстрый жест.
                 if (abs(deltaX) < minDistance) return false
                 if (abs(deltaX) <= abs(deltaY) * 1.5f) return false
                 if (abs(velocityX) < SWIPE_MIN_VELOCITY) return false
@@ -223,7 +239,7 @@ class VideoPlayerActivity : AppCompatActivity() {
     }
 
     /**
-     * 🆕 v24.1.12: передаём касания детектору, но не перехватываем их —
+     * Передаём касания детектору, но не перехватываем их —
      * PlayerView и его контролы продолжают работать.
      */
     override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
@@ -231,9 +247,74 @@ class VideoPlayerActivity : AppCompatActivity() {
         return super.dispatchTouchEvent(ev)
     }
 
-    /**
-     * 🆕 v20.5.14-fix: настройки PlayerView, которых нет в XML.
-     */
+    // ============================================================
+    // 🆕 v24.2.9: МЕНЮ ДЕЙСТВИЙ (долгое нажатие)
+    // ============================================================
+
+    private fun showViewerActions() {
+        val path = currentSourcePath
+        if (path.isNullOrBlank()) {
+            Logger.log(TAG, "showViewerActions: нет пути файла — меню недоступно")
+            return
+        }
+
+        val index = player?.currentMediaItemIndex ?: startIndex
+        val name = playTitles.getOrNull(index) ?: path.substringAfterLast('/')
+
+        val actions = if (isLocalSource) {
+            arrayOf(
+                "📤 Отправить на ПК…",
+                "📁 Переместить в папку…",
+                "🗑 Удалить"
+            )
+        } else {
+            arrayOf(
+                "📥 Скачать в галерею…",
+                "📁 Переместить в папку ПК…",
+                "💾 Скачать в Загрузки",
+                "🗑 Удалить на ПК"
+            )
+        }
+
+        AlertDialog.Builder(this)
+            .setTitle(name)
+            .setItems(actions) { _, which ->
+                val action = if (isLocalSource) {
+                    when (which) {
+                        0 -> ACTION_COPY
+                        1 -> ACTION_MOVE
+                        else -> ACTION_DELETE
+                    }
+                } else {
+                    when (which) {
+                        0 -> ACTION_COPY
+                        1 -> ACTION_MOVE
+                        2 -> ACTION_DOWNLOAD
+                        else -> ACTION_DELETE
+                    }
+                }
+
+                Logger.log(TAG, "showViewerActions: action=$action, path=$path, local=$isLocalSource")
+                returnResult(action, path)
+            }
+            .setNegativeButton("Отмена", null)
+            .show()
+    }
+
+    private fun returnResult(action: String, path: String) {
+        val data = Intent().apply {
+            putExtra(EXTRA_RESULT_ACTION, action)
+            putExtra(EXTRA_RESULT_PATH, path)
+            putExtra(EXTRA_RESULT_IS_LOCAL, isLocalSource)
+        }
+        setResult(Activity.RESULT_OK, data)
+        finish()
+    }
+
+    // ============================================================
+    // ТУЛБАР
+    // ============================================================
+
     private fun setupPlayerView() {
         binding.playerView.useController = true
         binding.playerView.resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
@@ -258,9 +339,6 @@ class VideoPlayerActivity : AppCompatActivity() {
         }
     }
 
-    /**
-     * 🆕 v24.1.12: заголовок = имя файла, подзаголовок = «N из M».
-     */
     private fun updateTitle() {
         val index = player?.currentMediaItemIndex ?: startIndex
 
@@ -277,6 +355,9 @@ class VideoPlayerActivity : AppCompatActivity() {
         } else {
             null
         }
+
+        // 🆕 v24.2.9: путь текущего файла для меню действий
+        currentSourcePath = sourcePaths.getOrNull(index) ?: currentSourcePath
     }
 
     private fun setupErrorButtons() {
@@ -287,11 +368,10 @@ class VideoPlayerActivity : AppCompatActivity() {
     }
 
     // ============================================================
-    // 🆕 v20.5.15: ПАНЕЛЬ «СОХРАНИТЬ» (только для галереи)
+    // ПАНЕЛЬ «СОХРАНИТЬ» (только галерея)
     // ============================================================
 
     private fun setupSavePanel() {
-        // Если нет пути на Диске — сохранить нечего, панель не создаём.
         if (galleryPath.isNullOrEmpty()) {
             Logger.log(TAG, "setupSavePanel: no galleryPath, skip")
             return
@@ -363,12 +443,10 @@ class VideoPlayerActivity : AppCompatActivity() {
         bottomPanel = panel
         btnSave = saveBtn
         saveProgress = progress
-
-        Logger.log(TAG, "setupSavePanel: panel added to playerContainer")
     }
 
     // ============================================================
-    // 🆕 v20.5.15: СОХРАНЕНИЕ ВИДЕО
+    // СОХРАНЕНИЕ (галерея)
     // ============================================================
 
     private fun onSaveClicked() {
@@ -405,12 +483,9 @@ class VideoPlayerActivity : AppCompatActivity() {
         val fileName = videoTitle?.takeIf { it.isNotEmpty() }
             ?: path.substringAfterLast('/')
 
-        Logger.log(TAG, "doSaveVideo: start for '$path' (fileName=$fileName)")
-
         BaseApplication.applicationScope.launch {
             val bytes = repository.downloadOriginal(path)
             if (bytes == null) {
-                Logger.log(TAG, "doSaveVideo: downloadOriginal returned null")
                 withContext(Dispatchers.Main) {
                     saveProgress?.visibility = View.GONE
                     isSaving = false
@@ -435,7 +510,6 @@ class VideoPlayerActivity : AppCompatActivity() {
                         Toast.LENGTH_LONG
                     ).show()
                 } else {
-                    Logger.log(TAG, "doSaveVideo: saveVideoToMediaStore returned null")
                     Toast.makeText(
                         this@VideoPlayerActivity,
                         R.string.video_save_error,
@@ -511,10 +585,6 @@ class VideoPlayerActivity : AppCompatActivity() {
                 }
             }
 
-            /**
-             * 🆕 v24.1.12: переключение на другое видео (свайп или автопереход
-             * по окончании) — обновляем заголовок и «N из M».
-             */
             override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
                 Logger.log(TAG, "onMediaItemTransition: reason=$reason")
                 updateTitle()
@@ -530,7 +600,6 @@ class VideoPlayerActivity : AppCompatActivity() {
 
         try {
             if (playUrls.size > 1) {
-                // 🆕 v24.1.12: играем плейлист папки, автопереход включён по умолчанию.
                 val items = playUrls.mapIndexed { index, url ->
                     val builder = MediaItem.Builder().setUri(Uri.parse(url))
                     val name = playTitles.getOrNull(index)
@@ -561,12 +630,6 @@ class VideoPlayerActivity : AppCompatActivity() {
         }
     }
 
-    /**
-     * 🆕 v24.1.11 (04.12.2026): сборка ExoPlayer с поддержкой авторизации.
-     * Без заголовка (галерея) — обычный ExoPlayer.
-     * С заголовком (WebDAV) — HTTP-источник с Basic Auth, увеличенными
-     * таймаутами и разрешёнными редиректами.
-     */
     private fun buildExoPlayer(): ExoPlayer {
         val header = authHeader
         if (header.isNullOrEmpty()) {
@@ -601,7 +664,7 @@ class VideoPlayerActivity : AppCompatActivity() {
     }
 
     // ============================================================
-    // FALLBACK — ВНЕШНИЙ ПЛЕЕР
+    // ВНЕШНИЙ ПЛЕЕР
     // ============================================================
 
     private fun openInExternalPlayer() {
@@ -611,7 +674,6 @@ class VideoPlayerActivity : AppCompatActivity() {
             return
         }
 
-        // 🆕 v24.1.11: внешнее приложение не сможет авторизоваться на WebDAV.
         if (!authHeader.isNullOrEmpty()) {
             Logger.log(TAG, "openInExternalPlayer: пропускаем — источник требует авторизации")
             Toast.makeText(
@@ -641,9 +703,6 @@ class VideoPlayerActivity : AppCompatActivity() {
         }
     }
 
-    /**
-     * 🆕 v24.1.12: MIME по имени файла — для элементов плейлиста.
-     */
     private fun getMimeType(fileName: String): String {
         val ext = fileName.substringAfterLast('.', "").lowercase()
         return when (ext) {
