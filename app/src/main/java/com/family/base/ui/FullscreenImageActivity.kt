@@ -3,11 +3,13 @@ package com.family.base.ui
 import android.Manifest
 import android.animation.AnimatorListenerAdapter
 import android.animation.ValueAnimator
+import android.app.Activity
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.view.GestureDetector
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
@@ -45,29 +47,26 @@ import kotlin.math.abs
 /**
  * Полноэкранный просмотр изображения.
  *
- * 🆕 v20.4.9: два режима:
- *  1. Локальный файл (EXTRA_IMAGE_PATH) — как раньше.
- *  2. URL с Диска (EXTRA_IMAGE_URL) — legacy, сохранён для совместимости.
+ * 🆕 v20.4.9: режимы: локальный файл, URL, путь на Диске (галерея).
+ * 🆕 v20.5.12: кнопки «Сохранить/Поделиться/Информация» (только галерея).
+ * 🆕 v24.1.12: РЕЖИМ СПИСКА — просмотр фото папки свайпом (файловый менеджер).
+ * 🆕 v24.2.9: ДЕЙСТВИЯ ИЗ ПРОСМОТРА (долгое нажатие).
  *
- * 🆕 v20.6.1: третий режим — EXTRA_GALLERY_PATH (путь на Диске).
- * Превью скачивается через WebDAV API с Basic-аутентификацией.
+ *   Долгое нажатие по фото открывает меню:
+ *    - в «📱 Галерее телефона»: «📤 Отправить на ПК…», «📁 Переместить в папку…», «🗑 Удалить»;
+ *    - в папке ПК: «📥 Скачать в галерею…», «📁 Переместить в папку ПК…»,
+ *      «💾 Скачать в Загрузки», «🗑 Удалить на ПК».
  *
- * 🆕 v20.5.12: кнопки «💾 Сохранить», «🔗 Поделиться», «ℹ️ Информация»
- * (только для галереи, добавляются программно).
+ *   Сам просмотрщик ничего не копирует и не удаляет — он возвращает
+ *   выбранное действие в FileManagerActivity через setResult():
+ *     EXTRA_RESULT_ACTION (copy/move/delete/download),
+ *     EXTRA_RESULT_PATH   (путь файла: локальный или на ПК),
+ *     EXTRA_RESULT_IS_LOCAL (true — телефон, false — ПК),
+ *   и закрывается. Всё остальное (выбор папки, прогресс, удаление,
+ *   обновление списка) делает файловый менеджер.
  *
- * 🆕 v24.1.12 (04.12.2026): РЕЖИМ СПИСКА — просмотр фото файлового менеджера.
- *  - EXTRA_URLS (ArrayList<String>) + EXTRA_START_INDEX + EXTRA_AUTH_HEADER;
- *  - свайп влево/вправо — следующее/предыдущее фото текущей папки;
- *  - зум двумя пальцами (PhotoView) сохранён; при листании масштаб сбрасывается;
- *  - в заголовке — имя файла и «N из M»;
- *  - картинки грузятся по URL WebDAV с заголовком Authorization.
- *  Прежние режимы (галерея, локальный файл) работают как раньше: новые
- *  extras необязательные.
- *
- * Свайп вниз — закрыть (как было). Горизонтальный свайп работает только
- * при масштабе 1x, чтобы не мешать зуму и панорамированию.
- *
- * Приоритет режимов: URLS > GALLERY_PATH > IMAGE_URL > IMAGE_PATH.
+ * Жесты: свайп вниз — закрыть, свайп влево/вправо — соседнее фото,
+ * зум двумя пальцами (PhotoView).
  */
 class FullscreenImageActivity : AppCompatActivity() {
 
@@ -83,23 +82,33 @@ class FullscreenImageActivity : AppCompatActivity() {
         const val EXTRA_CREATED_MILLIS = "created_millis"
 
         // 🆕 v24.1.12: режим списка (файловый менеджер)
-        const val EXTRA_URLS = "image_urls"            // ArrayList<String> URL
+        const val EXTRA_URLS = "image_urls"            // ArrayList<String> URL для показа
         const val EXTRA_TITLES = "image_titles"        // ArrayList<String> имена
         const val EXTRA_START_INDEX = "image_start_index"
         const val EXTRA_AUTH_HEADER = "image_auth_header"
+
+        // 🆕 v24.2.9: контекст для действий (копирование/перемещение/удаление)
+        const val EXTRA_IS_LOCAL = "image_is_local"            // открыто из галереи телефона
+        const val EXTRA_SOURCE_PATHS = "image_source_paths"    // ArrayList<String> реальные пути файлов
+
+        // 🆕 v24.2.9: результат — что сделать с файлом (обрабатывает FileManagerActivity)
+        const val EXTRA_RESULT_ACTION = "result_action"
+        const val EXTRA_RESULT_PATH = "result_path"
+        const val EXTRA_RESULT_IS_LOCAL = "result_is_local"
+
+        const val ACTION_COPY = "copy"
+        const val ACTION_MOVE = "move"
+        const val ACTION_DELETE = "delete"
+        const val ACTION_DOWNLOAD = "download"
 
         private const val TAG = "FullscreenImage"
 
         private const val DISMISS_THRESHOLD_RATIO = 0.25f
         private const val ZOOM_THRESHOLD = 1.05f
         private const val SWIPE_START_DP = 24f
-
-        /** 🆕 v24.1.12: порог горизонтального свайпа (dp). */
         private const val SWIPE_HORIZONTAL_DP = 70f
 
         private const val REQ_WRITE_STORAGE = 1001
-
-        /** 🆕 v20.5.16: папка для шаринга внутри cacheDir. */
         private const val SHARE_DIR = "shared"
     }
 
@@ -110,7 +119,6 @@ class FullscreenImageActivity : AppCompatActivity() {
     private lateinit var tvTitle: TextView
     private lateinit var btnClose: ImageView
 
-    /** 🆕 v20.5.12: панель кнопок внизу. */
     private lateinit var bottomPanel: LinearLayout
     private lateinit var btnSave: ImageButton
     private lateinit var btnShare: ImageButton
@@ -123,32 +131,35 @@ class FullscreenImageActivity : AppCompatActivity() {
     private var dismissThreshold = 0f
     private var swipeStartThreshold = 0f
 
-    // 🆕 v24.1.12: горизонтальный свайп
+    // горизонтальный свайп
     private var isSwipingHorizontal = false
     private var dragStartX = 0f
     private var currentTranslationX = 0f
     private var horizontalThreshold = 0f
 
-    // 🆕 v20.5.12: данные текущего элемента для «Сохранить/Поделиться/Инфо».
+    // данные элемента
     private var currentGalleryPath: String? = null
     private var currentFileUrl: String? = null
     private var currentTitle: String? = null
     private var currentSizeBytes: Long? = null
     private var currentCreatedMillis: Long? = null
 
-    /** 🆕 v24.1.12: список фото файлового менеджера. */
+    // режим списка
     private var imageUrls: List<String> = emptyList()
     private var imageTitles: List<String> = emptyList()
     private var currentIndex: Int = 0
     private var authHeader: String? = null
 
-    /** 🆕 v20.5.12: репозиторий для downloadOriginal/saveToMediaStore. */
+    // 🆕 v24.2.9: источник и действия
+    private var isLocalSource: Boolean = false
+    private var sourcePaths: List<String> = emptyList()
+    private var currentSourcePath: String? = null
+
+    /** 🆕 v24.2.9: долгое нажатие для меню действий. */
+    private var gestureDetector: GestureDetector? = null
+
     private lateinit var repository: GalleryRepository
-
-    /** 🆕 v20.5.12: защита от двойного нажатия «Сохранить». */
     private var isSaving = false
-
-    /** 🆕 v20.5.16: защита от двойного нажатия «Поделиться». */
     private var isSharing = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -174,13 +185,16 @@ class FullscreenImageActivity : AppCompatActivity() {
         currentSizeBytes = intent.getLongExtra(EXTRA_SIZE_BYTES, -1L).takeIf { it >= 0 }
         currentCreatedMillis = intent.getLongExtra(EXTRA_CREATED_MILLIS, -1L).takeIf { it >= 0 }
 
-        // 🆕 v24.1.12: режим списка (файловый менеджер)
         val urlsFromIntent = intent.getStringArrayListExtra(EXTRA_URLS)
         val titlesFromIntent = intent.getStringArrayListExtra(EXTRA_TITLES)
+        val pathsFromIntent = intent.getStringArrayListExtra(EXTRA_SOURCE_PATHS)
+        isLocalSource = intent.getBooleanExtra(EXTRA_IS_LOCAL, false)
         authHeader = intent.getStringExtra(EXTRA_AUTH_HEADER)
+
         if (!urlsFromIntent.isNullOrEmpty()) {
             imageUrls = urlsFromIntent
             imageTitles = titlesFromIntent ?: emptyList()
+            sourcePaths = pathsFromIntent ?: emptyList()
             currentIndex = intent.getIntExtra(EXTRA_START_INDEX, 0)
                 .coerceIn(0, imageUrls.size - 1)
         }
@@ -195,13 +209,13 @@ class FullscreenImageActivity : AppCompatActivity() {
 
         setupBottomPanel()
         setupProgressOverlay()
+        setupLongPress()
 
         when {
-            // 🆕 v24.1.12: список фото из файлового менеджера
             imageUrls.isNotEmpty() -> {
                 Logger.log(
                     TAG,
-                    "Режим списка: ${imageUrls.size} фото, старт=$currentIndex, " +
+                    "Режим списка: ${imageUrls.size} фото, старт=$currentIndex, local=$isLocalSource, " +
                         "auth=${if (authHeader.isNullOrEmpty()) "нет" else "есть"}"
                 )
                 showImage(currentIndex)
@@ -238,17 +252,94 @@ class FullscreenImageActivity : AppCompatActivity() {
     }
 
     // ============================================================
-    // 🆕 v24.1.12: ЛИСТАНИЕ ФОТО (режим списка)
+    // 🆕 v24.2.9: ДОЛГОЕ НАЖАТИЕ → МЕНЮ ДЕЙСТВИЙ
     // ============================================================
 
+    private fun setupLongPress() {
+        gestureDetector = GestureDetector(this, object : GestureDetector.SimpleOnGestureListener() {
+            override fun onDown(e: MotionEvent): Boolean = true
+
+            override fun onLongPress(e: MotionEvent) {
+                Logger.log(TAG, "long press на фото")
+                showViewerActions()
+            }
+        })
+    }
+
     /**
-     * Показать фото по индексу: имя в заголовке, «N из M», сброс зума.
+     * Меню действий. Ничего не делает сама — возвращает команду
+     * файловому менеджеру (он вызовет выбор папки / прогресс / удаление).
      */
+    private fun showViewerActions() {
+        val path = currentSourcePath
+        if (path.isNullOrBlank()) {
+            Logger.log(TAG, "showViewerActions: нет пути файла — меню недоступно")
+            return
+        }
+
+        val name = imageTitles.getOrNull(currentIndex)
+            ?: path.substringAfterLast('/')
+
+        val actions = if (isLocalSource) {
+            arrayOf(
+                "📤 Отправить на ПК…",
+                "📁 Переместить в папку…",
+                "🗑 Удалить"
+            )
+        } else {
+            arrayOf(
+                "📥 Скачать в галерею…",
+                "📁 Переместить в папку ПК…",
+                "💾 Скачать в Загрузки",
+                "🗑 Удалить на ПК"
+            )
+        }
+
+        AlertDialog.Builder(this)
+            .setTitle(name)
+            .setItems(actions) { _, which ->
+                val action = if (isLocalSource) {
+                    when (which) {
+                        0 -> ACTION_COPY
+                        1 -> ACTION_MOVE
+                        else -> ACTION_DELETE
+                    }
+                } else {
+                    when (which) {
+                        0 -> ACTION_COPY
+                        1 -> ACTION_MOVE
+                        2 -> ACTION_DOWNLOAD
+                        else -> ACTION_DELETE
+                    }
+                }
+
+                Logger.log(TAG, "showViewerActions: action=$action, path=$path, local=$isLocalSource")
+                returnResult(action, path)
+            }
+            .setNegativeButton("Отмена", null)
+            .show()
+    }
+
+    private fun returnResult(action: String, path: String) {
+        val data = Intent().apply {
+            putExtra(EXTRA_RESULT_ACTION, action)
+            putExtra(EXTRA_RESULT_PATH, path)
+            putExtra(EXTRA_RESULT_IS_LOCAL, isLocalSource)
+        }
+        setResult(Activity.RESULT_OK, data)
+        finish()
+    }
+
+    // ============================================================
+    // ЗАГРУЗКА ФОТО
+    // ============================================================
+
     private fun showImage(index: Int) {
         if (index !in imageUrls.indices) return
 
         currentIndex = index
         currentFileUrl = imageUrls[index]
+        currentSourcePath = sourcePaths.getOrNull(index)
 
         val name = imageTitles.getOrNull(index)
             ?: imageUrls[index].substringAfterLast('/')
@@ -259,7 +350,6 @@ class FullscreenImageActivity : AppCompatActivity() {
             name
         }
 
-        // Сбрасываем масштаб и сдвиг — иначе следующее фото откроется приближенным.
         try {
             photoView.setScale(1f, false)
             photoView.translationX = 0f
@@ -281,7 +371,6 @@ class FullscreenImageActivity : AppCompatActivity() {
                 error(R.drawable.ic_item_default)
             }
         } else {
-            // 🆕 v24.1.12: WebDAV требует Basic Auth даже для картинок.
             photoView.load(imageUrls[index]) {
                 crossfade(true)
                 placeholder(R.drawable.ic_item_default)
@@ -312,7 +401,7 @@ class FullscreenImageActivity : AppCompatActivity() {
     }
 
     // ============================================================
-    // 🆕 v20.5.12: НИЖНЯЯ ПАНЕЛЬ КНОПОК (программно)
+    // НИЖНЯЯ ПАНЕЛЬ (только галерея)
     // ============================================================
 
     private fun setupBottomPanel() {
@@ -350,8 +439,6 @@ class FullscreenImageActivity : AppCompatActivity() {
             layoutParams = LinearLayout.LayoutParams(0, 1).apply { weight = 1f }
         }
 
-        // Кнопки «Сохранить/Поделиться/Инфо» — только для галереи
-        // (для файлового менеджера путей на Диске нет).
         if (currentGalleryPath.isNullOrEmpty()) {
             btnSave.visibility = View.GONE
             btnShare.visibility = View.GONE
@@ -418,7 +505,7 @@ class FullscreenImageActivity : AppCompatActivity() {
     }
 
     // ============================================================
-    // 🆕 v20.5.12: «💾 СОХРАНИТЬ»
+    // СОХРАНИТЬ / ПОДЕЛИТЬСЯ / ИНФО (галерея)
     // ============================================================
 
     private fun onSaveClicked() {
@@ -517,14 +604,9 @@ class FullscreenImageActivity : AppCompatActivity() {
         }
     }
 
-    // ============================================================
-    // 🆕 v20.5.16: «🔗 ПОДЕЛИТЬСЯ» — ОТПРАВЛЯЕМ САМ ФАЙЛ
-    // ============================================================
-
     private fun onShareClicked() {
         val path = currentGalleryPath
         if (path.isNullOrEmpty()) {
-            Logger.log(TAG, "onShareClicked: galleryPath is empty")
             Toast.makeText(this, R.string.gallery_link_unavailable, Toast.LENGTH_SHORT).show()
             return
         }
@@ -539,12 +621,9 @@ class FullscreenImageActivity : AppCompatActivity() {
         val fileName = currentTitle?.takeIf { it.isNotEmpty() }
             ?: path.substringAfterLast('/')
 
-        Logger.log(TAG, "onShareClicked: start for '$path' (fileName=$fileName)")
-
         BaseApplication.applicationScope.launch {
             val bytes = repository.downloadOriginal(path)
             if (bytes == null) {
-                Logger.log(TAG, "onShareClicked: downloadOriginal returned null")
                 withContext(Dispatchers.Main) {
                     progressOverlay.visibility = View.GONE
                     isSharing = false
@@ -560,7 +639,6 @@ class FullscreenImageActivity : AppCompatActivity() {
             val cacheFile = try {
                 val shareDir = File(cacheDir, SHARE_DIR)
                 if (!shareDir.exists() && !shareDir.mkdirs()) {
-                    Logger.log(TAG, "onShareClicked: cannot create $shareDir")
                     null
                 } else {
                     val f = File(shareDir, sanitizeShareName(fileName))
@@ -628,7 +706,6 @@ class FullscreenImageActivity : AppCompatActivity() {
                         getString(R.string.gallery_share)
                     )
                     startActivity(shareIntent)
-                    Logger.log(TAG, "onShareClicked: chooser launched, uri=$contentUri, mime=$mime")
                 } catch (e: Exception) {
                     Logger.log(TAG, "onShareClicked: chooser error: ${e.message}", e)
                     Toast.makeText(
@@ -641,14 +718,12 @@ class FullscreenImageActivity : AppCompatActivity() {
         }
     }
 
-    /** 🆕 v20.5.16: безопасное имя для временного файла шаринга. */
     private fun sanitizeShareName(raw: String): String {
         val trimmed = raw.trim().ifEmpty { "baza_photo.jpg" }
         val cleaned = trimmed.replace(Regex("[\\\\/:*?\"<>|\\u0000-\\u001F]"), "_")
         return if (cleaned.isEmpty()) "baza_photo.jpg" else cleaned
     }
 
-    /** 🆕 v20.5.16: MIME по расширению для шаринга. */
     private fun mimeForShareName(fileName: String): String {
         val lower = fileName.lowercase()
         return when {
@@ -661,10 +736,6 @@ class FullscreenImageActivity : AppCompatActivity() {
             else -> "image/*"
         }
     }
-
-    // ============================================================
-    // 🆕 v20.5.12: «ℹ️ ИНФОРМАЦИЯ»
-    // ============================================================
 
     private fun onInfoClicked() {
         val path = currentGalleryPath ?: return
@@ -705,12 +776,9 @@ class FullscreenImageActivity : AppCompatActivity() {
     }
 
     // ============================================================
-    // ЗАГРУЗКА
+    // ЗАГРУЗКА (галерея / локальный файл)
     // ============================================================
 
-    /**
-     * 🆕 v20.6.1: загрузка через WebDAV галереи (Basic-аутентификация).
-     */
     private fun loadFromWebDav(path: String) {
         BaseApplication.applicationScope.launch {
             val bytes = repository.downloadPreview(path)
@@ -728,9 +796,6 @@ class FullscreenImageActivity : AppCompatActivity() {
         }
     }
 
-    /**
-     * Старый режим: локальный файл.
-     */
     private fun loadFromFile(path: String): Boolean {
         val file = File(path)
         if (!file.exists()) {
@@ -747,10 +812,12 @@ class FullscreenImageActivity : AppCompatActivity() {
     }
 
     // ============================================================
-    // СВАЙПЫ: ВНИЗ — ЗАКРЫТЬ, ВЛЕВО/ВПРАВО — ЛИСТАТЬ (🆕 v24.1.12)
+    // СВАЙПЫ И ДОЛГОЕ НАЖАТИЕ
     // ============================================================
     override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
-        // При увеличении жесты отдаём PhotoView (зум и панорамирование).
+        // 🆕 v24.2.9: детектор долгого нажатия (меню действий)
+        gestureDetector?.onTouchEvent(ev)
+
         if (photoView.scale > ZOOM_THRESHOLD) {
             if (isDragging) {
                 animateBackToOrigin()
@@ -775,7 +842,6 @@ class FullscreenImageActivity : AppCompatActivity() {
                 val deltaY = ev.rawY - dragStartY
                 val deltaX = ev.rawX - dragStartX
 
-                // 🆕 v24.1.12: определяем направление жеста один раз за касание.
                 if (!isDragging && !isSwipingHorizontal) {
                     val horizontal = abs(deltaX) > horizontalThreshold &&
                         abs(deltaX) > abs(deltaY) * 1.5f
@@ -788,7 +854,6 @@ class FullscreenImageActivity : AppCompatActivity() {
                 }
 
                 if (isSwipingHorizontal) {
-                    // Легкое «следование» за пальцем, чтобы жест был ощутим.
                     currentTranslationX = deltaX * 0.25f
                     photoContainer.translationX = currentTranslationX
                     return true
