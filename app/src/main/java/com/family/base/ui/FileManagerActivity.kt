@@ -1,5 +1,6 @@
 package com.family.base.ui
 
+import android.app.Activity
 import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.net.Uri
@@ -8,6 +9,7 @@ import android.view.View
 import android.widget.EditText
 import android.widget.Toast
 import androidx.activity.OnBackPressedCallback
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.FileProvider
@@ -24,28 +26,29 @@ import com.family.base.databinding.ActivityFileManagerBinding
 import com.family.base.ui.adapter.FileManagerAdapter
 import com.family.base.ui.viewmodel.FileManagerViewModel
 import com.family.base.util.Logger
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.Locale
 
 /**
  * 🆕 v23.4.9: экран файлового менеджера «📁 Файловый менеджер».
  *
- * Два режима в одном экране:
- *  1. ПК (WebDAV через ZeroTier) — папки и файлы компьютера;
- *  2. ТЕЛЕФОН (локальная папка /Pictures) — «📱 Галерея телефона».
+ * Два режима в одном экране: ПК (WebDAV) и ТЕЛЕФОН (/Pictures).
+ * Навигация внутри одного экрана, «Назад» — на уровень выше.
  *
- * 🆕 v24.2.9: ГАЛЕРЕЯ ТЕЛЕФОНА И КОПИРОВАНИЕ.
- *  - в корне списка ПК первым идёт закреплённый пункт «📱 Галерея телефона»;
- *  - внутри — обычный список папок и файлов из /Pictures;
- *  - долгое нажатие даёт копирование в обе стороны (с выбором папки);
- *  - папки копируются целиком, при совпадении имён — вопрос о перезаписи.
+ * 🆕 v24.2.9: галерея телефона, копирование в обе стороны, выбор папки.
+ * 🆕 v24.2.9-actions: ДЕЙСТВИЯ ИЗ ПРОСМОТРА (фото/видео на весь экран).
  *
- * 🆕 v24.2.9-fix: НАВИГАЦИЯ ВНУТРИ ОДНОГО ЭКРАНА.
- *  Раньше на каждую папку создавался новый FileManagerActivity, а старый
- *  закрывался (finish). Из-за этого системная кнопка «Назад» выбрасывала
- *  в корень проекта (MainActivity). Теперь папки открываются в этом же
- *  экране, а «Назад» поднимается на уровень выше.
+ *   Просмотрщики (FullscreenImageActivity, VideoPlayerActivity) при долгом
+ *   нажатии показывают меню и возвращают сюда команду через setResult:
+ *     Copy   — копировать в другую сторону (выбор папки);
+ *     Move   — копировать + удалить исходник;
+ *     Delete — удалить с подтверждением;
+ *     Download — (ПК) скачать в Downloads/BAZA.
+ *
+ *   Здесь же — вся обработка: выбор папки, прогресс, удаление, обновление списка.
  */
 class FileManagerActivity : AppCompatActivity() {
 
@@ -73,12 +76,31 @@ class FileManagerActivity : AppCompatActivity() {
     private lateinit var viewModel: FileManagerViewModel
     private lateinit var adapter: FileManagerAdapter
 
-    /** Репозитории для диалога выбора папки (нужны только для листинга). */
     private lateinit var pcRepository: FileManagerRepository
     private val localRepository = LocalGalleryRepository()
 
     private var currentPath: String = FileManagerRepository.ROOT_PATH
     private var localMode: Boolean = false
+
+    /**
+     * 🆕 v24.2.9-actions: результат из просмотрщика фото/видео.
+     * Просмотрщик ничего не делает сам — возвращает команду сюда.
+     */
+    private val viewerLauncher = registerForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        if (result.resultCode != Activity.RESULT_OK) return@registerForActivityResult
+        val data = result.data ?: return@registerForActivityResult
+
+        val action = data.getStringExtra(FullscreenImageActivity.EXTRA_RESULT_ACTION)
+        val path = data.getStringExtra(FullscreenImageActivity.EXTRA_RESULT_PATH)
+        val isLocal = data.getBooleanExtra(FullscreenImageActivity.EXTRA_RESULT_IS_LOCAL, false)
+
+        Logger.log(TAG, "viewer result: action=$action, path=$path, isLocal=$isLocal")
+
+        if (action.isNullOrBlank() || path.isNullOrBlank()) return@registerForActivityResult
+        handleViewerAction(action, path, isLocal)
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -113,14 +135,13 @@ class FileManagerActivity : AppCompatActivity() {
         observeViewModel()
 
         loadCurrentFolder()
-
         viewModel.cleanupCache()
 
         Logger.log(TAG, "=== FileManagerActivity onCreate FINISHED ===")
     }
 
     // ============================================================
-    // ЗАГРУЗКА ТЕКУЩЕЙ ПАПКИ
+    // НАВИГАЦИЯ
     // ============================================================
 
     private fun loadCurrentFolder() {
@@ -131,9 +152,6 @@ class FileManagerActivity : AppCompatActivity() {
         }
     }
 
-    /**
-     * 🆕 v24.2.9-fix: переход в папку БЕЗ создания нового экрана.
-     */
     private fun openInPlace(path: String, local: Boolean) {
         Logger.log(TAG, "openInPlace: path=$path, local=$local")
 
@@ -144,15 +162,10 @@ class FileManagerActivity : AppCompatActivity() {
         loadCurrentFolder()
     }
 
-    // ============================================================
-    // ТУЛБАР
-    // ============================================================
-
     private fun setupToolbar() {
         setSupportActionBar(binding.toolbar)
         supportActionBar?.setDisplayHomeAsUpEnabled(true)
         supportActionBar?.setDisplayShowHomeEnabled(true)
-
         supportActionBar?.title = buildTitle()
 
         binding.toolbar.setNavigationOnClickListener {
@@ -180,10 +193,6 @@ class FileManagerActivity : AppCompatActivity() {
         }
     }
 
-    /**
-     * 🆕 v24.2.9-fix: системная кнопка «Назад» — на уровень выше,
-     * и только из корня закрывает экран.
-     */
     private fun setupBackHandler() {
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() {
@@ -292,9 +301,6 @@ class FileManagerActivity : AppCompatActivity() {
         }
     }
 
-    /**
-     * В корне ПК-листа первым идёт закреплённый пункт «📱 Галерея телефона».
-     */
     private fun buildDisplayList(items: List<FileManagerItem>): List<FileManagerItem> {
         if (localMode) return items
         if (currentPath != FileManagerRepository.ROOT_PATH) return items
@@ -393,6 +399,7 @@ class FileManagerActivity : AppCompatActivity() {
 
         val urls = ArrayList<String>()
         val titles = ArrayList<String>()
+        val paths = ArrayList<String>()
         var startIndex = 0
 
         for (video in siblings) {
@@ -401,6 +408,7 @@ class FileManagerActivity : AppCompatActivity() {
             if (video.path == item.path) startIndex = urls.size
             urls.add(url)
             titles.add(video.name)
+            paths.add(video.path)
         }
 
         if (urls.isEmpty()) {
@@ -411,6 +419,8 @@ class FileManagerActivity : AppCompatActivity() {
         val intent = Intent(this, VideoPlayerActivity::class.java).apply {
             putStringArrayListExtra(VideoPlayerActivity.EXTRA_PLAYLIST, urls)
             putStringArrayListExtra(VideoPlayerActivity.EXTRA_TITLES, titles)
+            putStringArrayListExtra(VideoPlayerActivity.EXTRA_SOURCE_PATHS, paths)
+            putExtra(VideoPlayerActivity.EXTRA_IS_LOCAL, localMode)
             putExtra(VideoPlayerActivity.EXTRA_START_INDEX, startIndex)
             putExtra(VideoPlayerActivity.EXTRA_URL, urls[startIndex])
             putExtra(VideoPlayerActivity.EXTRA_TITLE, item.name)
@@ -419,7 +429,7 @@ class FileManagerActivity : AppCompatActivity() {
                 putExtra(VideoPlayerActivity.EXTRA_AUTH_HEADER, viewModel.getAuthHeader())
             }
         }
-        startActivity(intent)
+        viewerLauncher.launch(intent)
     }
 
     private fun openImages(item: FileManagerItem) {
@@ -430,6 +440,7 @@ class FileManagerActivity : AppCompatActivity() {
 
         val urls = ArrayList<String>()
         val titles = ArrayList<String>()
+        val paths = ArrayList<String>()
         var startIndex = 0
 
         for (image in siblings) {
@@ -438,6 +449,7 @@ class FileManagerActivity : AppCompatActivity() {
             if (image.path == item.path) startIndex = urls.size
             urls.add(url)
             titles.add(image.name)
+            paths.add(image.path)
         }
 
         if (urls.isEmpty()) {
@@ -448,17 +460,86 @@ class FileManagerActivity : AppCompatActivity() {
         val intent = Intent(this, FullscreenImageActivity::class.java).apply {
             putStringArrayListExtra(FullscreenImageActivity.EXTRA_URLS, urls)
             putStringArrayListExtra(FullscreenImageActivity.EXTRA_TITLES, titles)
+            putStringArrayListExtra(FullscreenImageActivity.EXTRA_SOURCE_PATHS, paths)
+            putExtra(FullscreenImageActivity.EXTRA_IS_LOCAL, localMode)
             putExtra(FullscreenImageActivity.EXTRA_START_INDEX, startIndex)
             putExtra(FullscreenImageActivity.EXTRA_TITLE, item.name)
             if (!localMode) {
                 putExtra(FullscreenImageActivity.EXTRA_AUTH_HEADER, viewModel.getAuthHeader())
             }
         }
-        startActivity(intent)
+        viewerLauncher.launch(intent)
     }
 
     // ============================================================
-    // ПРОЧИЕ ФАЙЛЫ
+    // 🆕 v24.2.9-actions: ОБРАБОТКА КОМАНД ИЗ ПРОСМОТРЩИКА
+    // ============================================================
+
+    private fun handleViewerAction(action: String, path: String, isLocal: Boolean) {
+        when (action) {
+            FullscreenImageActivity.ACTION_DELETE -> confirmDeleteByPath(path, isLocal)
+            FullscreenImageActivity.ACTION_DOWNLOAD -> downloadRemoteToDownloads(path)
+            FullscreenImageActivity.ACTION_COPY -> startCopyToOtherSide(path, isLocal, move = false)
+            FullscreenImageActivity.ACTION_MOVE -> startCopyToOtherSide(path, isLocal, move = true)
+            else -> Logger.log(TAG, "handleViewerAction: неизвестное действие $action")
+        }
+    }
+
+    private fun itemFromPath(path: String): FileManagerItem {
+        return FileManagerItem(
+            name = path.substringAfterLast('/'),
+            path = path,
+            isFolder = false,
+            sizeBytes = null,
+            lastModifiedMillis = null
+        )
+    }
+
+    /** Удалить файл, выбранный в просмотрщике, с подтверждением. */
+    private fun confirmDeleteByPath(path: String, isLocal: Boolean) {
+        val name = path.substringAfterLast('/')
+        AlertDialog.Builder(this)
+            .setTitle("Удалить «$name»?")
+            .setMessage("Это действие нельзя отменить.")
+            .setPositiveButton("Удалить") { _, _ ->
+                lifecycleScope.launch {
+                    val ok = if (isLocal) {
+                        localRepository.delete(path)
+                    } else {
+                        withContext(Dispatchers.IO) { pcRepository.deleteFile(path) }
+                    }
+                    Toast.makeText(
+                        this@FileManagerActivity,
+                        if (ok) "Удалено" else "Не удалось удалить",
+                        Toast.LENGTH_SHORT
+                    ).show()
+                    viewModel.refresh()
+                }
+            }
+            .setNegativeButton("Отмена", null)
+            .show()
+    }
+
+    /** Скачать файл с ПК в Downloads/BAZA (кнопка из просмотрщика). */
+    private fun downloadRemoteToDownloads(path: String) {
+        downloadFile(itemFromPath(path))
+    }
+
+    /**
+     * Копирование или перемещение файла (из просмотрщика) на другую сторону:
+     * телефон → ПК или ПК → телефон. Выбор папки — как обычно.
+     */
+    private fun startCopyToOtherSide(path: String, fromLocal: Boolean, move: Boolean) {
+        val item = itemFromPath(path)
+        if (fromLocal) {
+            startCopyLocalToPc(item, move)
+        } else {
+            startCopyPcToLocal(item, move)
+        }
+    }
+
+    // ============================================================
+    // ПРОЧИЕ ФАЙЛЫ (не фото/видео)
     // ============================================================
 
     private fun openRemoteWithSystemApp(item: FileManagerItem) {
@@ -516,7 +597,7 @@ class FileManagerActivity : AppCompatActivity() {
     }
 
     // ============================================================
-    // МЕНЮ ДЕЙСТВИЙ
+    // МЕНЮ ДЕЙСТВИЙ (долгое нажатие в списке)
     // ============================================================
 
     private fun showFolderActions(item: FileManagerItem) {
@@ -526,18 +607,19 @@ class FileManagerActivity : AppCompatActivity() {
         }
 
         val actions = if (localMode) {
-            arrayOf("📤 Отправить на ПК…", "✏️ Переименовать", "🗑 Удалить")
+            arrayOf("📤 Отправить на ПК…", "📁 Переместить на ПК…", "✏️ Переименовать", "🗑 Удалить")
         } else {
-            arrayOf("📥 Скачать в галерею…", "✏️ Переименовать", "🗑 Удалить")
+            arrayOf("📥 Скачать в галерею…", "📁 Переместить в галерею…", "✏️ Переименовать", "🗑 Удалить")
         }
 
         AlertDialog.Builder(this)
             .setTitle("📁 ${item.name}")
             .setItems(actions) { _, which ->
                 when (which) {
-                    0 -> if (localMode) startCopyLocalToPc(item) else startCopyPcToLocal(item)
-                    1 -> showRenameDialog(item)
-                    2 -> confirmDelete(item)
+                    0 -> if (localMode) startCopyLocalToPc(item, move = false) else startCopyPcToLocal(item, move = false)
+                    1 -> if (localMode) startCopyLocalToPc(item, move = true) else startCopyPcToLocal(item, move = true)
+                    2 -> showRenameDialog(item)
+                    3 -> confirmDelete(item)
                 }
             }
             .setNegativeButton("Отмена", null)
@@ -546,9 +628,15 @@ class FileManagerActivity : AppCompatActivity() {
 
     private fun showFileActions(item: FileManagerItem) {
         val actions = if (localMode) {
-            arrayOf("📤 Отправить на ПК…", "✏️ Переименовать", "🗑 Удалить")
+            arrayOf("📤 Отправить на ПК…", "📁 Переместить на ПК…", "✏️ Переименовать", "🗑 Удалить")
         } else {
-            arrayOf("📥 Скачать в галерею…", "💾 Скачать в Загрузки", "✏️ Переименовать", "🗑 Удалить")
+            arrayOf(
+                "📥 Скачать в галерею…",
+                "📁 Переместить в галерею…",
+                "💾 Скачать в Загрузки",
+                "✏️ Переименовать",
+                "🗑 Удалить"
+            )
         }
 
         AlertDialog.Builder(this)
@@ -556,16 +644,18 @@ class FileManagerActivity : AppCompatActivity() {
             .setItems(actions) { _, which ->
                 if (localMode) {
                     when (which) {
-                        0 -> startCopyLocalToPc(item)
-                        1 -> showRenameDialog(item)
-                        2 -> confirmDelete(item)
+                        0 -> startCopyLocalToPc(item, move = false)
+                        1 -> startCopyLocalToPc(item, move = true)
+                        2 -> showRenameDialog(item)
+                        3 -> confirmDelete(item)
                     }
                 } else {
                     when (which) {
-                        0 -> startCopyPcToLocal(item)
-                        1 -> downloadFile(item)
-                        2 -> showRenameDialog(item)
-                        3 -> confirmDelete(item)
+                        0 -> startCopyPcToLocal(item, move = false)
+                        1 -> startCopyPcToLocal(item, move = true)
+                        2 -> downloadFile(item)
+                        3 -> showRenameDialog(item)
+                        4 -> confirmDelete(item)
                     }
                 }
             }
@@ -574,50 +664,58 @@ class FileManagerActivity : AppCompatActivity() {
     }
 
     // ============================================================
-    // КОПИРОВАНИЕ
+    // КОПИРОВАНИЕ И ПЕРЕМЕЩЕНИЕ
     // ============================================================
 
-    private fun startCopyLocalToPc(item: FileManagerItem) {
+    private fun startCopyLocalToPc(item: FileManagerItem, move: Boolean) {
         FolderPickerDialog(
             context = this,
             scope = lifecycleScope,
             rootPath = FileManagerRepository.ROOT_PATH,
-            title = "Куда отправить на ПК",
+            title = if (move) "Куда переместить на ПК" else "Куда отправить на ПК",
             listFolders = { path ->
                 pcRepository.listAll(path, currentUserName()).getOrNull() ?: emptyList()
             },
             onPicked = { dest ->
-                Logger.log(TAG, "copy local→pc: '${item.name}' → $dest")
-                buildAndRunCopy(listOf(item), dest, toPc = true)
+                Logger.log(TAG, "copy/move local→pc: '${item.name}' → $dest (move=$move)")
+                if (move) {
+                    viewModel.buildLocalToPcPlan(listOf(item), dest) { plan ->
+                        handlePlan(plan, moveSourcePath = item.path)
+                    }
+                } else {
+                    viewModel.buildLocalToPcPlan(listOf(item), dest) { plan ->
+                        handlePlan(plan, moveSourcePath = null)
+                    }
+                }
             }
         ).show()
     }
 
-    private fun startCopyPcToLocal(item: FileManagerItem) {
+    private fun startCopyPcToLocal(item: FileManagerItem, move: Boolean) {
         FolderPickerDialog(
             context = this,
             scope = lifecycleScope,
             rootPath = LocalGalleryRepository.ROOT_DIR,
-            title = "Куда скачать в галерею",
+            title = if (move) "Куда переместить в галерею" else "Куда скачать в галерею",
             listFolders = { path ->
                 localRepository.list(path).getOrNull() ?: emptyList()
             },
             onPicked = { dest ->
-                Logger.log(TAG, "copy pc→local: '${item.name}' → $dest")
-                buildAndRunCopy(listOf(item), dest, toPc = false)
+                Logger.log(TAG, "copy/move pc→local: '${item.name}' → $dest (move=$move)")
+                if (move) {
+                    viewModel.buildPcToLocalPlan(listOf(item), dest) { plan ->
+                        handlePlan(plan, moveSourcePath = item.path)
+                    }
+                } else {
+                    viewModel.buildPcToLocalPlan(listOf(item), dest) { plan ->
+                        handlePlan(plan, moveSourcePath = null)
+                    }
+                }
             }
         ).show()
     }
 
-    private fun buildAndRunCopy(items: List<FileManagerItem>, dest: String, toPc: Boolean) {
-        if (toPc) {
-            viewModel.buildLocalToPcPlan(items, dest) { plan -> handlePlan(plan) }
-        } else {
-            viewModel.buildPcToLocalPlan(items, dest) { plan -> handlePlan(plan) }
-        }
-    }
-
-    private fun handlePlan(plan: FileManagerViewModel.CopyPlan) {
+    private fun handlePlan(plan: FileManagerViewModel.CopyPlan, moveSourcePath: String?) {
         if (plan.entries.isEmpty()) {
             Toast.makeText(this, "Нечего копировать (пустая папка)", Toast.LENGTH_SHORT).show()
             return
@@ -627,9 +725,11 @@ class FileManagerActivity : AppCompatActivity() {
             val conflicts = viewModel.countConflicts(plan)
             runOnUiThread {
                 if (conflicts == 0) {
-                    executeCopy(plan, overwrite = true)
+                    executeCopy(plan, overwrite = true, moveSourcePath = moveSourcePath)
                 } else {
-                    askOverwrite(conflicts) { overwrite -> executeCopy(plan, overwrite) }
+                    askOverwrite(conflicts) { overwrite ->
+                        executeCopy(plan, overwrite = overwrite, moveSourcePath = moveSourcePath)
+                    }
                 }
             }
         }
@@ -645,11 +745,15 @@ class FileManagerActivity : AppCompatActivity() {
             .show()
     }
 
-    private fun executeCopy(plan: FileManagerViewModel.CopyPlan, overwrite: Boolean) {
+    private fun executeCopy(
+        plan: FileManagerViewModel.CopyPlan,
+        overwrite: Boolean,
+        moveSourcePath: String?
+    ) {
         val total = plan.entries.size
 
         val dialog = AlertDialog.Builder(this)
-            .setTitle("Копирование")
+            .setTitle(if (moveSourcePath != null) "Перемещение" else "Копирование")
             .setMessage("0 из $total")
             .setCancelable(false)
             .setNegativeButton("Скрыть", null)
@@ -670,16 +774,45 @@ class FileManagerActivity : AppCompatActivity() {
                 runOnUiThread {
                     if (dialog.isShowing) dialog.dismiss()
 
-                    Toast.makeText(
-                        this,
-                        message ?: if (success) "Готово" else "Ошибка копирования",
-                        Toast.LENGTH_LONG
-                    ).show()
-
-                    viewModel.refresh()
+                    if (success && moveSourcePath != null) {
+                        deleteSourceAfterCopy(plan, moveSourcePath)
+                    } else {
+                        Toast.makeText(
+                            this,
+                            message ?: if (success) "Готово" else "Ошибка копирования",
+                            Toast.LENGTH_LONG
+                        ).show()
+                        viewModel.refresh()
+                    }
                 }
             }
         )
+    }
+
+    /**
+     * 🆕 v24.2.9-actions: после успешного копирования удаляем исходник
+     * (перемещение). Удаляем только если копирование прошло без ошибок.
+     */
+    private fun deleteSourceAfterCopy(
+        plan: FileManagerViewModel.CopyPlan,
+        sourcePath: String
+    ) {
+        lifecycleScope.launch {
+            val deleted = if (plan.direction == FileManagerViewModel.CopyDirection.LOCAL_TO_PC) {
+                localRepository.delete(sourcePath)
+            } else {
+                withContext(Dispatchers.IO) { pcRepository.deleteFile(sourcePath) }
+            }
+
+            Logger.log(TAG, "deleteSourceAfterCopy: '$sourcePath' deleted=$deleted")
+            Toast.makeText(
+                this@FileManagerActivity,
+                if (deleted) "Перемещено" else "Скопировано, но исходник не удалён",
+                Toast.LENGTH_LONG
+            ).show()
+
+            viewModel.refresh()
+        }
     }
 
     private fun currentUserName(): String? = TokenStorage(this).getCurrentUser()
