@@ -41,14 +41,12 @@ import java.util.Locale
  * 🆕 v24.2.9: галерея телефона, копирование в обе стороны, выбор папки.
  * 🆕 v24.2.9-actions: ДЕЙСТВИЯ ИЗ ПРОСМОТРА (фото/видео на весь экран).
  *
- *   Просмотрщики (FullscreenImageActivity, VideoPlayerActivity) при долгом
- *   нажатии показывают меню и возвращают сюда команду через setResult:
- *     Copy   — копировать в другую сторону (выбор папки);
- *     Move   — копировать + удалить исходник;
- *     Delete — удалить с подтверждением;
- *     Download — (ПК) скачать в Downloads/BAZA.
- *
- *   Здесь же — вся обработка: выбор папки, прогресс, удаление, обновление списка.
+ *   Просмотрщики при долгом нажатии показывают меню:
+ *     Copy / Move   — возвращаются сюда (выбор папки и копирование);
+ *     Delete        — 🆕 v24.2.9-fix выполняется САМО в просмотрщике,
+ *                     просмотр остаётся открытым и листает дальше;
+ *                     сюда приходит ACTION_REFRESH — просто обновляем список;
+ *     Download (ПК) — возвращается сюда (скачать в Downloads/BAZA).
  */
 class FileManagerActivity : AppCompatActivity() {
 
@@ -58,9 +56,7 @@ class FileManagerActivity : AppCompatActivity() {
         const val EXTRA_LOCAL_MODE = "file_manager_local_mode"
         private const val ZEROTIER_PACKAGE = "com.zerotier.one"
 
-        /** Виртуальный путь пункта «Галерея телефона» (в ПК-листе). */
         private const val LOCAL_GALLERY_MARKER = "local://gallery"
-
         private const val LOCAL_GALLERY_TITLE = "📱 Галерея телефона"
 
         private val STREAMABLE_VIDEO_EXTENSIONS = setOf(
@@ -82,10 +78,7 @@ class FileManagerActivity : AppCompatActivity() {
     private var currentPath: String = FileManagerRepository.ROOT_PATH
     private var localMode: Boolean = false
 
-    /**
-     * 🆕 v24.2.9-actions: результат из просмотрщика фото/видео.
-     * Просмотрщик ничего не делает сам — возвращает команду сюда.
-     */
+    /** Результат из просмотрщика фото/видео (копировать, переместить, скачать, обновить). */
     private val viewerLauncher = registerForActivityResult(
         ActivityResultContracts.StartActivityForResult()
     ) { result ->
@@ -98,7 +91,16 @@ class FileManagerActivity : AppCompatActivity() {
 
         Logger.log(TAG, "viewer result: action=$action, path=$path, isLocal=$isLocal")
 
-        if (action.isNullOrBlank() || path.isNullOrBlank()) return@registerForActivityResult
+        if (action.isNullOrBlank()) return@registerForActivityResult
+
+        // 🆕 v24.2.9-fix: в просмотрщике что-то удалили — просто обновляем список.
+        if (action == FullscreenImageActivity.ACTION_REFRESH) {
+            Logger.log(TAG, "viewer result: список изменился — обновляем")
+            viewModel.refresh()
+            return@registerForActivityResult
+        }
+
+        if (path.isNullOrBlank()) return@registerForActivityResult
         handleViewerAction(action, path, isLocal)
     }
 
@@ -472,15 +474,17 @@ class FileManagerActivity : AppCompatActivity() {
     }
 
     // ============================================================
-    // 🆕 v24.2.9-actions: ОБРАБОТКА КОМАНД ИЗ ПРОСМОТРЩИКА
+    // ОБРАБОТКА КОМАНД ИЗ ПРОСМОТРЩИКА
     // ============================================================
 
     private fun handleViewerAction(action: String, path: String, isLocal: Boolean) {
         when (action) {
-            FullscreenImageActivity.ACTION_DELETE -> confirmDeleteByPath(path, isLocal)
             FullscreenImageActivity.ACTION_DOWNLOAD -> downloadRemoteToDownloads(path)
             FullscreenImageActivity.ACTION_COPY -> startCopyToOtherSide(path, isLocal, move = false)
             FullscreenImageActivity.ACTION_MOVE -> startCopyToOtherSide(path, isLocal, move = true)
+            // ACTION_DELETE теперь выполняется в самом просмотрщике;
+            // оставлено на случай старых вызовов.
+            FullscreenImageActivity.ACTION_DELETE -> confirmDeleteByPath(path, isLocal)
             else -> Logger.log(TAG, "handleViewerAction: неизвестное действие $action")
         }
     }
@@ -495,7 +499,6 @@ class FileManagerActivity : AppCompatActivity() {
         )
     }
 
-    /** Удалить файл, выбранный в просмотрщике, с подтверждением. */
     private fun confirmDeleteByPath(path: String, isLocal: Boolean) {
         val name = path.substringAfterLast('/')
         AlertDialog.Builder(this)
@@ -520,15 +523,10 @@ class FileManagerActivity : AppCompatActivity() {
             .show()
     }
 
-    /** Скачать файл с ПК в Downloads/BAZA (кнопка из просмотрщика). */
     private fun downloadRemoteToDownloads(path: String) {
         downloadFile(itemFromPath(path))
     }
 
-    /**
-     * Копирование или перемещение файла (из просмотрщика) на другую сторону:
-     * телефон → ПК или ПК → телефон. Выбор папки — как обычно.
-     */
     private fun startCopyToOtherSide(path: String, fromLocal: Boolean, move: Boolean) {
         val item = itemFromPath(path)
         if (fromLocal) {
@@ -539,7 +537,7 @@ class FileManagerActivity : AppCompatActivity() {
     }
 
     // ============================================================
-    // ПРОЧИЕ ФАЙЛЫ (не фото/видео)
+    // ПРОЧИЕ ФАЙЛЫ
     // ============================================================
 
     private fun openRemoteWithSystemApp(item: FileManagerItem) {
@@ -586,7 +584,6 @@ class FileManagerActivity : AppCompatActivity() {
             }
             try {
                 startActivity(intent)
-                Logger.log(TAG, "openWithSystemApp: launched for '${file.name}' (mime=$mime)")
             } catch (e: ActivityNotFoundException) {
                 Toast.makeText(this, "Нет приложения для открытия файла", Toast.LENGTH_LONG).show()
             }
@@ -789,10 +786,6 @@ class FileManagerActivity : AppCompatActivity() {
         )
     }
 
-    /**
-     * 🆕 v24.2.9-actions: после успешного копирования удаляем исходник
-     * (перемещение). Удаляем только если копирование прошло без ошибок.
-     */
     private fun deleteSourceAfterCopy(
         plan: FileManagerViewModel.CopyPlan,
         sourcePath: String
