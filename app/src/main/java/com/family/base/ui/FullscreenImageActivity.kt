@@ -29,6 +29,8 @@ import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
 import androidx.lifecycle.lifecycleScope
+import coil.ImageLoader
+import coil.decode.GifDecoder
 import coil.load
 import com.family.base.BaseApplication
 import com.family.base.R
@@ -54,19 +56,15 @@ import kotlin.math.abs
  * 🆕 v20.4.9: режимы: локальный файл, URL, путь на Диске (галерея).
  * 🆕 v20.5.12: кнопки «Сохранить/Поделиться/Информация» (только галерея).
  * 🆕 v24.1.12: РЕЖИМ СПИСКА — просмотр фото папки свайпом (файловый менеджер).
- * 🆕 v24.2.9: ДЕЙСТВИЯ ИЗ ПРОСМОТРА (долгое нажатие): отправить на ПК /
- *   скачать в галерею, переместить, удалить.
+ * 🆕 v24.2.9: действия из просмотра (долгое нажатие): копировать, переместить, удалить.
+ * 🆕 v24.2.9-fix: удаление остаётся в просмотре — открывается следующий кадр.
  *
- * 🆕 v24.2.9-fix: УДАЛЕНИЕ НЕ ЗАКРЫВАЕТ ПРОСМОТР.
- *   Раньше удаление возвращало команду в файловый менеджер и просмотр
- *   закрывался (выкидывало в список). Теперь:
- *    - после подтверждения файл удаляется ЗДЕСЬ;
- *    - из списка убирается текущий кадр, и сразу открывается следующий
- *      (или предыдущий, если удалили последний);
- *    - если кадров не осталось — просмотр закрывается;
- *    - менеджеру отправляется RESULT с ACTION_REFRESH, чтобы он обновил список.
- *
- *   Копирование/перемещение по-прежнему возвращаются в менеджер (там выбор папки).
+ * 🆕 v24.3.19: АНИМИРОВАННЫЕ GIF.
+ *   Coil показывает анимацию только при наличии модуля coil-gif и
+ *   зарегистрированного GifDecoder. Здесь создаётся отдельный ImageLoader
+ *   с GifDecoder (на Android 9+, API 28+). Обычные jpg/png работают как раньше.
+ *   Анимация GIF крутится по кругу; переход к следующему файлу — только свайпом
+ *   (автоперехода у фото нет).
  */
 class FullscreenImageActivity : AppCompatActivity() {
 
@@ -80,17 +78,14 @@ class FullscreenImageActivity : AppCompatActivity() {
         const val EXTRA_SIZE_BYTES = "size_bytes"
         const val EXTRA_CREATED_MILLIS = "created_millis"
 
-        // режим списка (файловый менеджер)
         const val EXTRA_URLS = "image_urls"
         const val EXTRA_TITLES = "image_titles"
         const val EXTRA_START_INDEX = "image_start_index"
         const val EXTRA_AUTH_HEADER = "image_auth_header"
 
-        // контекст для действий
         const val EXTRA_IS_LOCAL = "image_is_local"
         const val EXTRA_SOURCE_PATHS = "image_source_paths"
 
-        // результат для FileManagerActivity
         const val EXTRA_RESULT_ACTION = "result_action"
         const val EXTRA_RESULT_PATH = "result_path"
         const val EXTRA_RESULT_IS_LOCAL = "result_is_local"
@@ -99,7 +94,6 @@ class FullscreenImageActivity : AppCompatActivity() {
         const val ACTION_MOVE = "move"
         const val ACTION_DELETE = "delete"
         const val ACTION_DOWNLOAD = "download"
-        /** 🆕 v24.2.9-fix: список изменился (что-то удалено) — обнови. */
         const val ACTION_REFRESH = "refresh"
 
         private const val TAG = "FullscreenImage"
@@ -152,7 +146,6 @@ class FullscreenImageActivity : AppCompatActivity() {
     private var sourcePaths: List<String> = emptyList()
     private var currentSourcePath: String? = null
 
-    /** 🆕 v24.2.9-fix: что-то изменили (удалили) — менеджеру нужно обновить список. */
     private var contentChanged: Boolean = false
 
     private var gestureDetector: GestureDetector? = null
@@ -163,6 +156,21 @@ class FullscreenImageActivity : AppCompatActivity() {
 
     private var isSaving = false
     private var isSharing = false
+
+    /**
+     * 🆕 v24.3.19: загрузчик картинок с поддержкой GIF-анимации.
+     * Отдельный от глобального Coil.imageLoader, чтобы не трогать остальные экраны.
+     * GifDecoder — только на Android 9+ (ImageDecoder).
+     */
+    private val gifImageLoader: ImageLoader by lazy {
+        ImageLoader.Builder(applicationContext)
+            .components {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                    add(GifDecoder.Factory())
+                }
+            }
+            .build()
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -227,7 +235,7 @@ class FullscreenImageActivity : AppCompatActivity() {
                 loadFromWebDav(currentGalleryPath!!)
             }
             !imageUrl.isNullOrEmpty() -> {
-                photoView.load(imageUrl) {
+                photoView.load(imageUrl, gifImageLoader) {
                     crossfade(true)
                     placeholder(R.drawable.ic_item_default)
                     error(R.drawable.ic_item_default)
@@ -311,7 +319,6 @@ class FullscreenImageActivity : AppCompatActivity() {
 
                 Logger.log(TAG, "showViewerActions: action=$action, path=$path, local=$isLocalSource")
 
-                // 🆕 v24.2.9-fix: удаление делаем ЗДЕСЬ и остаёмся в просмотре.
                 if (action == ACTION_DELETE) {
                     confirmDeleteCurrent(name, path)
                 } else {
@@ -322,10 +329,6 @@ class FullscreenImageActivity : AppCompatActivity() {
             .show()
     }
 
-    /**
-     * 🆕 v24.2.9-fix: подтверждение и удаление текущего кадра
-     * с переходом к следующему (без выхода в список).
-     */
     private fun confirmDeleteCurrent(name: String, path: String) {
         AlertDialog.Builder(this)
             .setTitle("Удалить «$name»?")
@@ -355,7 +358,6 @@ class FullscreenImageActivity : AppCompatActivity() {
             contentChanged = true
             Toast.makeText(this@FullscreenImageActivity, "Удалено", Toast.LENGTH_SHORT).show()
 
-            // убираем кадр из списка
             val newUrls = imageUrls.toMutableList().also { if (removedIndex in it.indices) it.removeAt(removedIndex) }
             val newTitles = imageTitles.toMutableList().also { if (removedIndex in it.indices) it.removeAt(removedIndex) }
             val newPaths = sourcePaths.toMutableList().also { if (removedIndex in it.indices) it.removeAt(removedIndex) }
@@ -386,10 +388,6 @@ class FullscreenImageActivity : AppCompatActivity() {
         finish()
     }
 
-    /**
-     * 🆕 v24.2.9-fix: если что-то удаляли — при закрытии сообщаем менеджеру,
-     * что список нужно обновить.
-     */
     override fun finish() {
         if (contentChanged) {
             val data = Intent().apply {
@@ -435,13 +433,14 @@ class FullscreenImageActivity : AppCompatActivity() {
         val header = authHeader
 
         if (header.isNullOrEmpty()) {
-            photoView.load(imageUrls[index]) {
+            // 🆕 v24.3.19: gifImageLoader — анимация GIF
+            photoView.load(imageUrls[index], gifImageLoader) {
                 crossfade(true)
                 placeholder(R.drawable.ic_item_default)
                 error(R.drawable.ic_item_default)
             }
         } else {
-            photoView.load(imageUrls[index]) {
+            photoView.load(imageUrls[index], gifImageLoader) {
                 crossfade(true)
                 placeholder(R.drawable.ic_item_default)
                 error(R.drawable.ic_item_default)
@@ -843,7 +842,7 @@ class FullscreenImageActivity : AppCompatActivity() {
                 return@launch
             }
             withContext(Dispatchers.Main) {
-                photoView.load(bytes) {
+                photoView.load(bytes, gifImageLoader) {
                     crossfade(true)
                     placeholder(R.drawable.ic_item_default)
                     error(R.drawable.ic_item_default)
