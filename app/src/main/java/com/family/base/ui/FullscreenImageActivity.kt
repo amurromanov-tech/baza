@@ -28,11 +28,15 @@ import androidx.appcompat.app.AppCompatActivity
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
+import androidx.lifecycle.lifecycleScope
 import coil.load
 import com.family.base.BaseApplication
 import com.family.base.R
+import com.family.base.data.TokenStorage
 import com.family.base.data.local.AppDatabase
+import com.family.base.data.repository.FileManagerRepository
 import com.family.base.data.repository.GalleryRepository
+import com.family.base.data.repository.LocalGalleryRepository
 import com.family.base.util.Logger
 import com.github.chrisbanes.photoview.PhotoView
 import kotlinx.coroutines.Dispatchers
@@ -50,23 +54,19 @@ import kotlin.math.abs
  * 🆕 v20.4.9: режимы: локальный файл, URL, путь на Диске (галерея).
  * 🆕 v20.5.12: кнопки «Сохранить/Поделиться/Информация» (только галерея).
  * 🆕 v24.1.12: РЕЖИМ СПИСКА — просмотр фото папки свайпом (файловый менеджер).
- * 🆕 v24.2.9: ДЕЙСТВИЯ ИЗ ПРОСМОТРА (долгое нажатие).
+ * 🆕 v24.2.9: ДЕЙСТВИЯ ИЗ ПРОСМОТРА (долгое нажатие): отправить на ПК /
+ *   скачать в галерею, переместить, удалить.
  *
- *   Долгое нажатие по фото открывает меню:
- *    - в «📱 Галерее телефона»: «📤 Отправить на ПК…», «📁 Переместить в папку…», «🗑 Удалить»;
- *    - в папке ПК: «📥 Скачать в галерею…», «📁 Переместить в папку ПК…»,
- *      «💾 Скачать в Загрузки», «🗑 Удалить на ПК».
+ * 🆕 v24.2.9-fix: УДАЛЕНИЕ НЕ ЗАКРЫВАЕТ ПРОСМОТР.
+ *   Раньше удаление возвращало команду в файловый менеджер и просмотр
+ *   закрывался (выкидывало в список). Теперь:
+ *    - после подтверждения файл удаляется ЗДЕСЬ;
+ *    - из списка убирается текущий кадр, и сразу открывается следующий
+ *      (или предыдущий, если удалили последний);
+ *    - если кадров не осталось — просмотр закрывается;
+ *    - менеджеру отправляется RESULT с ACTION_REFRESH, чтобы он обновил список.
  *
- *   Сам просмотрщик ничего не копирует и не удаляет — он возвращает
- *   выбранное действие в FileManagerActivity через setResult():
- *     EXTRA_RESULT_ACTION (copy/move/delete/download),
- *     EXTRA_RESULT_PATH   (путь файла: локальный или на ПК),
- *     EXTRA_RESULT_IS_LOCAL (true — телефон, false — ПК),
- *   и закрывается. Всё остальное (выбор папки, прогресс, удаление,
- *   обновление списка) делает файловый менеджер.
- *
- * Жесты: свайп вниз — закрыть, свайп влево/вправо — соседнее фото,
- * зум двумя пальцами (PhotoView).
+ *   Копирование/перемещение по-прежнему возвращаются в менеджер (там выбор папки).
  */
 class FullscreenImageActivity : AppCompatActivity() {
 
@@ -76,22 +76,21 @@ class FullscreenImageActivity : AppCompatActivity() {
         const val EXTRA_GALLERY_PATH = "gallery_path"
         const val EXTRA_TITLE = "title"
 
-        // 🆕 v20.5.12: extras для «Информации» и «Сохранить»
         const val EXTRA_FILE_URL = "file_url"
         const val EXTRA_SIZE_BYTES = "size_bytes"
         const val EXTRA_CREATED_MILLIS = "created_millis"
 
-        // 🆕 v24.1.12: режим списка (файловый менеджер)
-        const val EXTRA_URLS = "image_urls"            // ArrayList<String> URL для показа
-        const val EXTRA_TITLES = "image_titles"        // ArrayList<String> имена
+        // режим списка (файловый менеджер)
+        const val EXTRA_URLS = "image_urls"
+        const val EXTRA_TITLES = "image_titles"
         const val EXTRA_START_INDEX = "image_start_index"
         const val EXTRA_AUTH_HEADER = "image_auth_header"
 
-        // 🆕 v24.2.9: контекст для действий (копирование/перемещение/удаление)
-        const val EXTRA_IS_LOCAL = "image_is_local"            // открыто из галереи телефона
-        const val EXTRA_SOURCE_PATHS = "image_source_paths"    // ArrayList<String> реальные пути файлов
+        // контекст для действий
+        const val EXTRA_IS_LOCAL = "image_is_local"
+        const val EXTRA_SOURCE_PATHS = "image_source_paths"
 
-        // 🆕 v24.2.9: результат — что сделать с файлом (обрабатывает FileManagerActivity)
+        // результат для FileManagerActivity
         const val EXTRA_RESULT_ACTION = "result_action"
         const val EXTRA_RESULT_PATH = "result_path"
         const val EXTRA_RESULT_IS_LOCAL = "result_is_local"
@@ -100,6 +99,8 @@ class FullscreenImageActivity : AppCompatActivity() {
         const val ACTION_MOVE = "move"
         const val ACTION_DELETE = "delete"
         const val ACTION_DOWNLOAD = "download"
+        /** 🆕 v24.2.9-fix: список изменился (что-то удалено) — обнови. */
+        const val ACTION_REFRESH = "refresh"
 
         private const val TAG = "FullscreenImage"
 
@@ -131,34 +132,35 @@ class FullscreenImageActivity : AppCompatActivity() {
     private var dismissThreshold = 0f
     private var swipeStartThreshold = 0f
 
-    // горизонтальный свайп
     private var isSwipingHorizontal = false
     private var dragStartX = 0f
     private var currentTranslationX = 0f
     private var horizontalThreshold = 0f
 
-    // данные элемента
     private var currentGalleryPath: String? = null
     private var currentFileUrl: String? = null
     private var currentTitle: String? = null
     private var currentSizeBytes: Long? = null
     private var currentCreatedMillis: Long? = null
 
-    // режим списка
     private var imageUrls: List<String> = emptyList()
     private var imageTitles: List<String> = emptyList()
     private var currentIndex: Int = 0
     private var authHeader: String? = null
 
-    // 🆕 v24.2.9: источник и действия
     private var isLocalSource: Boolean = false
     private var sourcePaths: List<String> = emptyList()
     private var currentSourcePath: String? = null
 
-    /** 🆕 v24.2.9: долгое нажатие для меню действий. */
+    /** 🆕 v24.2.9-fix: что-то изменили (удалили) — менеджеру нужно обновить список. */
+    private var contentChanged: Boolean = false
+
     private var gestureDetector: GestureDetector? = null
 
     private lateinit var repository: GalleryRepository
+    private val localGalleryRepository = LocalGalleryRepository()
+    private lateinit var pcRepository: FileManagerRepository
+
     private var isSaving = false
     private var isSharing = false
 
@@ -176,6 +178,7 @@ class FullscreenImageActivity : AppCompatActivity() {
         btnClose = findViewById(R.id.btnClose)
 
         repository = GalleryRepository(AppDatabase.getInstance(this))
+        pcRepository = FileManagerRepository(AppDatabase.getInstance(this), TokenStorage(this))
 
         currentGalleryPath = intent.getStringExtra(EXTRA_GALLERY_PATH)
         val imageUrl = intent.getStringExtra(EXTRA_IMAGE_URL)
@@ -221,11 +224,9 @@ class FullscreenImageActivity : AppCompatActivity() {
                 showImage(currentIndex)
             }
             !currentGalleryPath.isNullOrEmpty() -> {
-                Logger.log(TAG, "Loading image via WebDAV (gallery): $currentGalleryPath")
                 loadFromWebDav(currentGalleryPath!!)
             }
             !imageUrl.isNullOrEmpty() -> {
-                Logger.log(TAG, "Loading image by URL (legacy): $imageUrl")
                 photoView.load(imageUrl) {
                     crossfade(true)
                     placeholder(R.drawable.ic_item_default)
@@ -233,7 +234,6 @@ class FullscreenImageActivity : AppCompatActivity() {
                 }
             }
             !imagePath.isNullOrEmpty() -> {
-                Logger.log(TAG, "Loading image from local file: $imagePath")
                 val loaded = loadFromFile(imagePath)
                 if (!loaded) {
                     finish()
@@ -252,7 +252,7 @@ class FullscreenImageActivity : AppCompatActivity() {
     }
 
     // ============================================================
-    // 🆕 v24.2.9: ДОЛГОЕ НАЖАТИЕ → МЕНЮ ДЕЙСТВИЙ
+    // ДОЛГОЕ НАЖАТИЕ → МЕНЮ ДЕЙСТВИЙ
     // ============================================================
 
     private fun setupLongPress() {
@@ -266,10 +266,6 @@ class FullscreenImageActivity : AppCompatActivity() {
         })
     }
 
-    /**
-     * Меню действий. Ничего не делает сама — возвращает команду
-     * файловому менеджеру (он вызовет выбор папки / прогресс / удаление).
-     */
     private fun showViewerActions() {
         val path = currentSourcePath
         if (path.isNullOrBlank()) {
@@ -314,10 +310,70 @@ class FullscreenImageActivity : AppCompatActivity() {
                 }
 
                 Logger.log(TAG, "showViewerActions: action=$action, path=$path, local=$isLocalSource")
-                returnResult(action, path)
+
+                // 🆕 v24.2.9-fix: удаление делаем ЗДЕСЬ и остаёмся в просмотре.
+                if (action == ACTION_DELETE) {
+                    confirmDeleteCurrent(name, path)
+                } else {
+                    returnResult(action, path)
+                }
             }
             .setNegativeButton("Отмена", null)
             .show()
+    }
+
+    /**
+     * 🆕 v24.2.9-fix: подтверждение и удаление текущего кадра
+     * с переходом к следующему (без выхода в список).
+     */
+    private fun confirmDeleteCurrent(name: String, path: String) {
+        AlertDialog.Builder(this)
+            .setTitle("Удалить «$name»?")
+            .setMessage("Файл будет удалён навсегда.")
+            .setPositiveButton("Удалить") { _, _ -> performDeleteCurrent(path) }
+            .setNegativeButton("Отмена", null)
+            .show()
+    }
+
+    private fun performDeleteCurrent(path: String) {
+        val removedIndex = currentIndex
+
+        lifecycleScope.launch {
+            val deleted = if (isLocalSource) {
+                localGalleryRepository.delete(path)
+            } else {
+                withContext(Dispatchers.IO) { pcRepository.deleteFile(path) }
+            }
+
+            if (!deleted) {
+                Logger.log(TAG, "performDeleteCurrent: не удалось удалить '$path'")
+                Toast.makeText(this@FullscreenImageActivity, "Не удалось удалить", Toast.LENGTH_SHORT).show()
+                return@launch
+            }
+
+            Logger.log(TAG, "performDeleteCurrent: удалено '$path' (index=$removedIndex)")
+            contentChanged = true
+            Toast.makeText(this@FullscreenImageActivity, "Удалено", Toast.LENGTH_SHORT).show()
+
+            // убираем кадр из списка
+            val newUrls = imageUrls.toMutableList().also { if (removedIndex in it.indices) it.removeAt(removedIndex) }
+            val newTitles = imageTitles.toMutableList().also { if (removedIndex in it.indices) it.removeAt(removedIndex) }
+            val newPaths = sourcePaths.toMutableList().also { if (removedIndex in it.indices) it.removeAt(removedIndex) }
+
+            if (newUrls.isEmpty()) {
+                Logger.log(TAG, "performDeleteCurrent: кадров не осталось — закрываем просмотр")
+                finish()
+                return@launch
+            }
+
+            imageUrls = newUrls
+            imageTitles = newTitles
+            sourcePaths = newPaths
+
+            val nextIndex = removedIndex.coerceAtMost(newUrls.size - 1)
+            Logger.log(TAG, "performDeleteCurrent: показываем следующий index=$nextIndex из ${newUrls.size}")
+            showImage(nextIndex)
+        }
     }
 
     private fun returnResult(action: String, path: String) {
@@ -328,6 +384,20 @@ class FullscreenImageActivity : AppCompatActivity() {
         }
         setResult(Activity.RESULT_OK, data)
         finish()
+    }
+
+    /**
+     * 🆕 v24.2.9-fix: если что-то удаляли — при закрытии сообщаем менеджеру,
+     * что список нужно обновить.
+     */
+    override fun finish() {
+        if (contentChanged) {
+            val data = Intent().apply {
+                putExtra(EXTRA_RESULT_ACTION, ACTION_REFRESH)
+            }
+            setResult(Activity.RESULT_OK, data)
+        }
+        super.finish()
     }
 
     // ============================================================
@@ -510,10 +580,7 @@ class FullscreenImageActivity : AppCompatActivity() {
 
     private fun onSaveClicked() {
         val path = currentGalleryPath ?: return
-        if (isSaving) {
-            Logger.log(TAG, "onSaveClicked: already saving, skip")
-            return
-        }
+        if (isSaving) return
 
         if (Build.VERSION.SDK_INT <= Build.VERSION_CODES.P) {
             val granted = ContextCompat.checkSelfPermission(
@@ -522,7 +589,6 @@ class FullscreenImageActivity : AppCompatActivity() {
             ) == PackageManager.PERMISSION_GRANTED
 
             if (!granted) {
-                Logger.log(TAG, "onSaveClicked: requesting WRITE_EXTERNAL_STORAGE")
                 ActivityCompat.requestPermissions(
                     this,
                     arrayOf(Manifest.permission.WRITE_EXTERNAL_STORAGE),
@@ -542,12 +608,9 @@ class FullscreenImageActivity : AppCompatActivity() {
         val fileName = currentTitle?.takeIf { it.isNotEmpty() }
             ?: path.substringAfterLast('/')
 
-        Logger.log(TAG, "doSave: start for '$path' (fileName=$fileName)")
-
         BaseApplication.applicationScope.launch {
             val bytes = repository.downloadOriginal(path)
             if (bytes == null) {
-                Logger.log(TAG, "doSave: downloadOriginal returned null")
                 withContext(Dispatchers.Main) {
                     progressOverlay.visibility = View.GONE
                     isSaving = false
@@ -565,14 +628,12 @@ class FullscreenImageActivity : AppCompatActivity() {
                 progressOverlay.visibility = View.GONE
                 isSaving = false
                 if (uri != null) {
-                    Logger.log(TAG, "doSave: OK → $uri")
                     Toast.makeText(
                         this@FullscreenImageActivity,
                         getString(R.string.gallery_save_ok, GalleryRepository.MEDIA_SUBDIR),
                         Toast.LENGTH_LONG
                     ).show()
                 } else {
-                    Logger.log(TAG, "doSave: saveToMediaStore returned null")
                     Toast.makeText(
                         this@FullscreenImageActivity,
                         R.string.gallery_save_error,
@@ -610,10 +671,7 @@ class FullscreenImageActivity : AppCompatActivity() {
             Toast.makeText(this, R.string.gallery_link_unavailable, Toast.LENGTH_SHORT).show()
             return
         }
-        if (isSharing) {
-            Logger.log(TAG, "onShareClicked: already sharing, skip")
-            return
-        }
+        if (isSharing) return
 
         isSharing = true
         progressOverlay.visibility = View.VISIBLE
@@ -701,11 +759,9 @@ class FullscreenImageActivity : AppCompatActivity() {
                         type = mime
                         addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                     }
-                    val shareIntent = Intent.createChooser(
-                        sendIntent,
-                        getString(R.string.gallery_share)
+                    startActivity(
+                        Intent.createChooser(sendIntent, getString(R.string.gallery_share))
                     )
-                    startActivity(shareIntent)
                 } catch (e: Exception) {
                     Logger.log(TAG, "onShareClicked: chooser error: ${e.message}", e)
                     Toast.makeText(
@@ -815,7 +871,6 @@ class FullscreenImageActivity : AppCompatActivity() {
     // СВАЙПЫ И ДОЛГОЕ НАЖАТИЕ
     // ============================================================
     override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
-        // 🆕 v24.2.9: детектор долгого нажатия (меню действий)
         gestureDetector?.onTouchEvent(ev)
 
         if (photoView.scale > ZOOM_THRESHOLD) {
@@ -847,7 +902,6 @@ class FullscreenImageActivity : AppCompatActivity() {
                         abs(deltaX) > abs(deltaY) * 1.5f
                     if (horizontal && imageUrls.size > 1) {
                         isSwipingHorizontal = true
-                        Logger.log(TAG, "horizontal swipe started, dx=$deltaX")
                     } else if (deltaY > swipeStartThreshold) {
                         isDragging = true
                     }
@@ -878,10 +932,8 @@ class FullscreenImageActivity : AppCompatActivity() {
 
                     if (abs(deltaX) > horizontalThreshold * 1.5f) {
                         if (deltaX < 0) {
-                            Logger.log(TAG, "swipe left → next image")
                             showNextImage()
                         } else {
-                            Logger.log(TAG, "swipe right → previous image")
                             showPreviousImage()
                         }
                     }
