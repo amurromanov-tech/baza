@@ -12,8 +12,8 @@ android {
         applicationId = "com.family.base"
         minSdk = 24
         targetSdk = 34
-        versionCode = 360
-        versionName = "24.3.18"
+        versionCode = 361
+        versionName = "24.3.19"
 
         manifestPlaceholders["appAuthRedirectScheme"] = "com.family.base"
 
@@ -105,6 +105,9 @@ dependencies {
 
     // ===== IMAGES =====
     implementation("io.coil-kt:coil:2.4.0")
+    // 🆕 v24.3.19: анимированные GIF (без этого модуля Coil показывает только первый кадр).
+    // Версия обязана совпадать с основной coil. Работает на Android 9+ (API 28+).
+    implementation("io.coil-kt:coil-gif:2.4.0")
     implementation("com.github.chrisbanes:PhotoView:2.3.0")
 
     // ===== NETWORK =====
