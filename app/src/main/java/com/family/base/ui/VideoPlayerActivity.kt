@@ -22,6 +22,7 @@ import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.lifecycleScope
 import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
@@ -31,8 +32,11 @@ import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.ui.AspectRatioFrameLayout
 import com.family.base.BaseApplication
 import com.family.base.R
+import com.family.base.data.TokenStorage
 import com.family.base.data.local.AppDatabase
+import com.family.base.data.repository.FileManagerRepository
 import com.family.base.data.repository.GalleryRepository
+import com.family.base.data.repository.LocalGalleryRepository
 import com.family.base.databinding.ActivityVideoPlayerBinding
 import com.family.base.util.Logger
 import kotlinx.coroutines.Dispatchers
@@ -48,14 +52,12 @@ import kotlin.math.abs
  * 🆕 v24.1.12: ПЛЕЙЛИСТ папки — свайп влево/вправо, автопереход, «N из M».
  * 🆕 v24.2.9: ДЕЙСТВИЯ ИЗ ПРОСМОТРА (долгое нажатие по экрану).
  *
- *   Долгое нажатие — меню:
- *    - в «📱 Галерее телефона»: «📤 Отправить на ПК…», «📁 Переместить в папку…», «🗑 Удалить»;
- *    - в папке ПК: «📥 Скачать в галерею…», «📁 Переместить в папку ПК…»,
- *      «💾 Скачать в Загрузки», «🗑 Удалить на ПК».
+ * 🆕 v24.2.9-fix: УДАЛЕНИЕ НЕ ЗАКРЫВАЕТ ПЛЕЕР.
+ *   После удаления ролик убирается из плейлиста, и плеер сразу запускает
+ *   следующий (или предыдущий, если удалили последний). Если роликов
+ *   не осталось — плеер закрывается. Менеджеру отправляется ACTION_REFRESH.
  *
- *   Выбранное действие возвращается в FileManagerActivity через setResult()
- *   (EXTRA_RESULT_ACTION / EXTRA_RESULT_PATH / EXTRA_RESULT_IS_LOCAL),
- *   после чего плеер закрывается. Копирование/удаление делает менеджер.
+ *   Копирование/перемещение по-прежнему возвращаются в менеджер (там выбор папки).
  */
 class VideoPlayerActivity : AppCompatActivity() {
 
@@ -64,22 +66,16 @@ class VideoPlayerActivity : AppCompatActivity() {
         const val EXTRA_TITLE = "video_title"
         const val EXTRA_MIME = "video_mime"
 
-        // 🆕 v20.5.15: путь на Диске — для «Сохранить видео».
         const val EXTRA_GALLERY_PATH = "video_gallery_path"
-
-        /** 🆕 v24.1.11: заголовок авторизации для источника (WebDAV). */
         const val EXTRA_AUTH_HEADER = "video_auth_header"
 
-        // 🆕 v24.1.12: плейлист (видео текущей папки файлового менеджера).
-        const val EXTRA_PLAYLIST = "video_playlist"      // ArrayList<String> URL
-        const val EXTRA_TITLES = "video_titles"          // ArrayList<String> имена
-        const val EXTRA_START_INDEX = "video_start_index" // Int
+        const val EXTRA_PLAYLIST = "video_playlist"
+        const val EXTRA_TITLES = "video_titles"
+        const val EXTRA_START_INDEX = "video_start_index"
 
-        // 🆕 v24.2.9: контекст для действий
         const val EXTRA_IS_LOCAL = "video_is_local"
         const val EXTRA_SOURCE_PATHS = "video_source_paths"
 
-        // 🆕 v24.2.9: результат для FileManagerActivity
         const val EXTRA_RESULT_ACTION = "result_action"
         const val EXTRA_RESULT_PATH = "result_path"
         const val EXTRA_RESULT_IS_LOCAL = "result_is_local"
@@ -88,6 +84,8 @@ class VideoPlayerActivity : AppCompatActivity() {
         const val ACTION_MOVE = "move"
         const val ACTION_DELETE = "delete"
         const val ACTION_DOWNLOAD = "download"
+        /** 🆕 v24.2.9-fix: список изменился (что-то удалено) — обнови. */
+        const val ACTION_REFRESH = "refresh"
 
         private const val TAG = "VideoPlayerActivity"
 
@@ -113,14 +111,19 @@ class VideoPlayerActivity : AppCompatActivity() {
     private var playTitles: List<String> = emptyList()
     private var startIndex: Int = 0
 
-    /** 🆕 v24.2.9: откуда открыто и реальные пути файлов (для действий). */
     private var isLocalSource: Boolean = false
     private var sourcePaths: List<String> = emptyList()
     private var currentSourcePath: String? = null
 
+    /** 🆕 v24.2.9-fix: что-то удалили — менеджеру нужно обновить список. */
+    private var contentChanged: Boolean = false
+
     private var gestureDetector: GestureDetector? = null
 
     private lateinit var repository: GalleryRepository
+    private val localGalleryRepository = LocalGalleryRepository()
+    private lateinit var pcRepository: FileManagerRepository
+
     private var bottomPanel: LinearLayout? = null
     private var btnSave: ImageButton? = null
     private var saveProgress: ProgressBar? = null
@@ -141,6 +144,7 @@ class VideoPlayerActivity : AppCompatActivity() {
         }
 
         repository = GalleryRepository(AppDatabase.getInstance(this))
+        pcRepository = FileManagerRepository(AppDatabase.getInstance(this), TokenStorage(this))
 
         videoUrl = intent.getStringExtra(EXTRA_URL)
         videoTitle = intent.getStringExtra(EXTRA_TITLE)
@@ -195,15 +199,8 @@ class VideoPlayerActivity : AppCompatActivity() {
         val minDistance = dp(SWIPE_MIN_DISTANCE_DP.toInt()).toFloat()
 
         gestureDetector = GestureDetector(this, object : GestureDetector.SimpleOnGestureListener() {
-            /**
-             * true — обязательно, иначе GestureDetector не распознает
-             * ни fling, ни long press.
-             */
             override fun onDown(e: MotionEvent): Boolean = true
 
-            /**
-             * 🆕 v24.2.9: долгое нажатие → меню действий.
-             */
             override fun onLongPress(e: MotionEvent) {
                 Logger.log(TAG, "long press на видео")
                 showViewerActions()
@@ -238,17 +235,13 @@ class VideoPlayerActivity : AppCompatActivity() {
         })
     }
 
-    /**
-     * Передаём касания детектору, но не перехватываем их —
-     * PlayerView и его контролы продолжают работать.
-     */
     override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
         gestureDetector?.onTouchEvent(ev)
         return super.dispatchTouchEvent(ev)
     }
 
     // ============================================================
-    // 🆕 v24.2.9: МЕНЮ ДЕЙСТВИЙ (долгое нажатие)
+    // МЕНЮ ДЕЙСТВИЙ (долгое нажатие)
     // ============================================================
 
     private fun showViewerActions() {
@@ -295,10 +288,105 @@ class VideoPlayerActivity : AppCompatActivity() {
                 }
 
                 Logger.log(TAG, "showViewerActions: action=$action, path=$path, local=$isLocalSource")
-                returnResult(action, path)
+
+                // 🆕 v24.2.9-fix: удаление делаем ЗДЕСЬ и остаёмся в плеере.
+                if (action == ACTION_DELETE) {
+                    confirmDeleteCurrent(name, path)
+                } else {
+                    returnResult(action, path)
+                }
             }
             .setNegativeButton("Отмена", null)
             .show()
+    }
+
+    /**
+     * 🆕 v24.2.9-fix: подтверждение и удаление текущего ролика
+     * с переходом к следующему (без выхода из плеера).
+     */
+    private fun confirmDeleteCurrent(name: String, path: String) {
+        AlertDialog.Builder(this)
+            .setTitle("Удалить «$name»?")
+            .setMessage("Файл будет удалён навсегда.")
+            .setPositiveButton("Удалить") { _, _ -> performDeleteCurrent(path) }
+            .setNegativeButton("Отмена", null)
+            .show()
+    }
+
+    private fun performDeleteCurrent(path: String) {
+        val exoPlayer = player
+        val removedIndex = exoPlayer?.currentMediaItemIndex ?: startIndex
+
+        lifecycleScope.launch {
+            val deleted = if (isLocalSource) {
+                localGalleryRepository.delete(path)
+            } else {
+                withContext(Dispatchers.IO) { pcRepository.deleteFile(path) }
+            }
+
+            if (!deleted) {
+                Logger.log(TAG, "performDeleteCurrent: не удалось удалить '$path'")
+                Toast.makeText(this@VideoPlayerActivity, "Не удалось удалить", Toast.LENGTH_SHORT).show()
+                return@launch
+            }
+
+            Logger.log(TAG, "performDeleteCurrent: удалено '$path' (index=$removedIndex)")
+            contentChanged = true
+            Toast.makeText(this@VideoPlayerActivity, "Удалено", Toast.LENGTH_SHORT).show()
+
+            val newUrls = playUrls.toMutableList().also { if (removedIndex in it.indices) it.removeAt(removedIndex) }
+            val newTitles = playTitles.toMutableList().also { if (removedIndex in it.indices) it.removeAt(removedIndex) }
+            val newPaths = sourcePaths.toMutableList().also { if (removedIndex in it.indices) it.removeAt(removedIndex) }
+
+            playUrls = newUrls
+            playTitles = newTitles
+            sourcePaths = newPaths
+
+            if (newUrls.isEmpty()) {
+                Logger.log(TAG, "performDeleteCurrent: роликов не осталось — закрываем плеер")
+                finish()
+                return@launch
+            }
+
+            val nextIndex = removedIndex.coerceAtMost(newUrls.size - 1)
+            startIndex = nextIndex
+            Logger.log(TAG, "performDeleteCurrent: запускаем следующий index=$nextIndex из ${newUrls.size}")
+
+            rebuildPlaylist(nextIndex)
+        }
+    }
+
+    /**
+     * 🆕 v24.2.9-fix: перезапуск текущего ExoPlayer с обновлённым плейлистом
+     * (после удаления ролика).
+     */
+    private fun rebuildPlaylist(nextIndex: Int) {
+        val exoPlayer = player ?: return
+
+        try {
+            if (playUrls.size == 1) {
+                // Остался один ролик — список из одного элемента
+                val builder = MediaItem.Builder().setUri(Uri.parse(playUrls[0]))
+                val mime = playTitles.getOrNull(0)?.let { getMimeType(it) } ?: videoMime
+                if (!mime.isNullOrEmpty()) builder.setMimeType(mime)
+                exoPlayer.setMediaItem(builder.build())
+            } else {
+                val items = playUrls.mapIndexed { index, url ->
+                    val builder = MediaItem.Builder().setUri(Uri.parse(url))
+                    val name = playTitles.getOrNull(index)
+                    val mime = name?.let { getMimeType(it) } ?: videoMime
+                    if (!mime.isNullOrEmpty()) builder.setMimeType(mime)
+                    builder.build()
+                }
+                exoPlayer.setMediaItems(items, nextIndex, 0L)
+            }
+
+            exoPlayer.prepare()
+            exoPlayer.playWhenReady = true
+            updateTitle()
+        } catch (e: Exception) {
+            Logger.log(TAG, "rebuildPlaylist error: ${e.message}", e)
+        }
     }
 
     private fun returnResult(action: String, path: String) {
@@ -309,6 +397,20 @@ class VideoPlayerActivity : AppCompatActivity() {
         }
         setResult(Activity.RESULT_OK, data)
         finish()
+    }
+
+    /**
+     * 🆕 v24.2.9-fix: если что-то удаляли — при закрытии сообщаем менеджеру,
+     * что список нужно обновить.
+     */
+    override fun finish() {
+        if (contentChanged) {
+            val data = Intent().apply {
+                putExtra(EXTRA_RESULT_ACTION, ACTION_REFRESH)
+            }
+            setResult(Activity.RESULT_OK, data)
+        }
+        super.finish()
     }
 
     // ============================================================
@@ -356,7 +458,6 @@ class VideoPlayerActivity : AppCompatActivity() {
             null
         }
 
-        // 🆕 v24.2.9: путь текущего файла для меню действий
         currentSourcePath = sourcePaths.getOrNull(index) ?: currentSourcePath
     }
 
@@ -445,16 +546,9 @@ class VideoPlayerActivity : AppCompatActivity() {
         saveProgress = progress
     }
 
-    // ============================================================
-    // СОХРАНЕНИЕ (галерея)
-    // ============================================================
-
     private fun onSaveClicked() {
         val path = galleryPath ?: return
-        if (isSaving) {
-            Logger.log(TAG, "onSaveClicked: already saving, skip")
-            return
-        }
+        if (isSaving) return
 
         if (Build.VERSION.SDK_INT <= Build.VERSION_CODES.P) {
             val granted = ContextCompat.checkSelfPermission(
@@ -463,7 +557,6 @@ class VideoPlayerActivity : AppCompatActivity() {
             ) == PackageManager.PERMISSION_GRANTED
 
             if (!granted) {
-                Logger.log(TAG, "onSaveClicked: requesting WRITE_EXTERNAL_STORAGE")
                 ActivityCompat.requestPermissions(
                     this,
                     arrayOf(Manifest.permission.WRITE_EXTERNAL_STORAGE),
@@ -503,7 +596,6 @@ class VideoPlayerActivity : AppCompatActivity() {
                 saveProgress?.visibility = View.GONE
                 isSaving = false
                 if (uri != null) {
-                    Logger.log(TAG, "doSaveVideo: OK → $uri")
                     Toast.makeText(
                         this@VideoPlayerActivity,
                         getString(R.string.video_save_ok, GalleryRepository.MEDIA_VIDEO_SUBDIR),
@@ -567,7 +659,6 @@ class VideoPlayerActivity : AppCompatActivity() {
 
         exoPlayer.addListener(object : Player.Listener {
             override fun onPlaybackStateChanged(playbackState: Int) {
-                Logger.log(TAG, "onPlaybackStateChanged: $playbackState")
                 when (playbackState) {
                     Player.STATE_BUFFERING -> {
                         binding.progressBar.visibility = View.VISIBLE
@@ -633,7 +724,6 @@ class VideoPlayerActivity : AppCompatActivity() {
     private fun buildExoPlayer(): ExoPlayer {
         val header = authHeader
         if (header.isNullOrEmpty()) {
-            Logger.log(TAG, "buildExoPlayer: без авторизации (обычный источник)")
             return ExoPlayer.Builder(this).build()
         }
 
@@ -644,8 +734,6 @@ class VideoPlayerActivity : AppCompatActivity() {
             .setDefaultRequestProperties(mapOf("Authorization" to header))
 
         val mediaSourceFactory = DefaultMediaSourceFactory(httpFactory)
-
-        Logger.log(TAG, "buildExoPlayer: с авторизацией (DefaultHttpDataSource + Authorization)")
 
         return ExoPlayer.Builder(this)
             .setMediaSourceFactory(mediaSourceFactory)
@@ -675,7 +763,6 @@ class VideoPlayerActivity : AppCompatActivity() {
         }
 
         if (!authHeader.isNullOrEmpty()) {
-            Logger.log(TAG, "openInExternalPlayer: пропускаем — источник требует авторизации")
             Toast.makeText(
                 this,
                 "Внешний плеер не умеет авторизоваться на ПК. " +
@@ -693,9 +780,7 @@ class VideoPlayerActivity : AppCompatActivity() {
                 addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
             }
             startActivity(intent)
-            Logger.log(TAG, "openInExternalPlayer: launched for $url (mime=$mime)")
         } catch (e: ActivityNotFoundException) {
-            Logger.log(TAG, "openInExternalPlayer: no app for $mime", e)
             Toast.makeText(this, R.string.video_no_player, Toast.LENGTH_LONG).show()
         } catch (e: Exception) {
             Logger.log(TAG, "openInExternalPlayer error: ${e.message}", e)
