@@ -54,6 +54,14 @@ import java.util.concurrent.TimeUnit
  *     отправить (файл есть на телефоне);
  *   - отсутствующие на ПК (404) запоминаются в [reportedMissingMedia]:
  *     логируются один раз и больше не запрашиваются в этой сессии.
+ *
+ * 🆕 v24.3.19 (24.12.2026): ОЖИДАНИЕ ПК ДО 30 СЕКУНД.
+ * При включении ZeroTier маршрут до ПК поднимается не мгновенно
+ * («connected» появляется раньше, чем идёт трафик). Раньше была одна
+ * проверка с таймаутом 5 с — и приложение сразу писало «ПК недоступен»,
+ * хотя через 1–2 секунды ПК уже отвечал.
+ * Теперь [waitForWebDavAvailable] стучится на ПК каждую секунду до 30 с,
+ * а в интерфейсе идёт «живой» текст: «🔌 Подключение к ПК... 4 с».
  */
 class SyncViewModel(
     private val db: AppDatabase,
@@ -102,12 +110,14 @@ class SyncViewModel(
 
     // ============================================================
     // 🆕 v23.4.1: КЛИЕНТ ДЛЯ ДИАГНОСТИКИ WEBDAV
+    // 🆕 v24.3.19: таймаут уменьшен до 3 с — за 30 с ожидания успевает
+    // больше попыток (раньше 5 с).
     // ============================================================
     private val diagnosticClient: OkHttpClient by lazy {
         OkHttpClient.Builder()
-            .connectTimeout(5L, TimeUnit.SECONDS)
-            .readTimeout(5L, TimeUnit.SECONDS)
-            .callTimeout(5L, TimeUnit.SECONDS)
+            .connectTimeout(3L, TimeUnit.SECONDS)
+            .readTimeout(3L, TimeUnit.SECONDS)
+            .callTimeout(3L, TimeUnit.SECONDS)
             .retryOnConnectionFailure(false)
             .build()
     }
@@ -184,21 +194,28 @@ class SyncViewModel(
                     return@launch
                 }
                 // ============================================================
-                // 🆕 v23.4.1: ДИАГНОСТИКА ДОСТУПНОСТИ ПК (WebDAV)
+                // 🆕 v24.3.19: ДИАГНОСТИКА ДОСТУПНОСТИ ПК (WebDAV) С ОЖИДАНИЕМ
+                // ZeroTier пишет «connected» раньше, чем реально поднимается
+                // маршрут — поэтому ждём ПК до 30 секунд, а не одну попытку.
                 // ============================================================
-                if (Config.USE_LOCAL_WEBDAV_SYNC && !checkWebDavAvailability()) {
-                    Logger.log(TAG, "syncWithDisk: WebDAV (ПК) unavailable, aborting sync")
-                    onSyncStatusChanged(SyncStatus.OFFLINE)
-                    notifySyncResult(
-                        "❌ ПК недоступен.\n\n" +
-                            "Проверьте:\n" +
-                            "1. ПК включён и подключён к интернету\n" +
-                            "2. Rclone запущен (start-baza-server.bat)\n" +
-                            "3. Телефон в сети ZeroTier (зелёный статус)\n" +
-                            "4. На мобильном интернете ZeroTier может блокироваться оператором — попробуйте Wi-Fi"
+                if (Config.USE_LOCAL_WEBDAV_SYNC) {
+                    onSyncProgressChanged(
+                        SyncProgress(SyncPhase.SENDING, 0, 1, "🔌 Подключение к ПК…")
                     )
-                    onSyncProgressChanged(null)
-                    return@launch
+                    if (!waitForWebDavAvailable()) {
+                        Logger.log(TAG, "syncWithDisk: WebDAV (ПК) unavailable после 30 с ожидания, aborting sync")
+                        onSyncStatusChanged(SyncStatus.OFFLINE)
+                        notifySyncResult(
+                            "❌ ПК недоступен (ждали 30 сек).\n\n" +
+                                "Проверьте:\n" +
+                                "1. ПК включён и подключён к интернету\n" +
+                                "2. Rclone запущен (start-baza-server.bat)\n" +
+                                "3. Телефон в сети ZeroTier (зелёный статус)\n" +
+                                "4. На мобильном интернете ZeroTier может блокироваться оператором — попробуйте Wi-Fi"
+                        )
+                        onSyncProgressChanged(null)
+                        return@launch
+                    }
                 }
                 if (!ensureValidToken()) {
                     onSyncStatusChanged(SyncStatus.OFFLINE)
@@ -555,6 +572,60 @@ class SyncViewModel(
         } catch (e: Exception) {
             Logger.log(TAG, "checkWebDavAvailability: FAILED ${e.message}")
             false
+        }
+    }
+
+    /**
+     * 🆕 v24.3.19 (24.12.2026): ждём ПК до 30 секунд.
+     *
+     * Пробуем checkWebDavAvailability() сразу, затем каждую секунду,
+     * пока не ответит или не выйдет время. Пока ждём — обновляем текст
+     * прогресса бегущими точками и счётчиком секунд: «🔌 Подключение к ПК... 5 с»,
+     * чтобы пользователь видел, что приложение работает, а не зависло.
+     *
+     * @return true — ПК ответил; false — время вышло (30 с).
+     */
+    private suspend fun waitForWebDavAvailable(
+        totalTimeoutMs: Long = 30_000L,
+        stepMs: Long = 1_000L
+    ): Boolean {
+        val startedAt = System.currentTimeMillis()
+        var attempt = 0
+
+        while (true) {
+            attempt++
+
+            if (checkWebDavAvailability()) {
+                val spent = System.currentTimeMillis() - startedAt
+                Logger.log(
+                    TAG,
+                    "waitForWebDavAvailable: ПК ответил на попытке $attempt (за ${spent}мс)"
+                )
+                return true
+            }
+
+            val elapsed = System.currentTimeMillis() - startedAt
+            if (elapsed >= totalTimeoutMs) {
+                Logger.log(
+                    TAG,
+                    "waitForWebDavAvailable: ПК не ответил за ${elapsed}мс (попыток: $attempt)"
+                )
+                return false
+            }
+
+            // Анимация: точки бегут 1→2→3 по кругу + счётчик секунд
+            val dots = ".".repeat((attempt % 3) + 1)
+            val seconds = elapsed / 1000L
+            onSyncProgressChanged(
+                SyncProgress(
+                    SyncPhase.SENDING,
+                    0,
+                    1,
+                    "🔌 Подключение к ПК$dots  $seconds с"
+                )
+            )
+
+            delay(stepMs)
         }
     }
 
