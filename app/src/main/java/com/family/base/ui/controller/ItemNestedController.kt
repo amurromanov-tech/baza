@@ -8,11 +8,13 @@ import android.widget.TextView
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
 import coil.load
+import com.family.base.BaseApplication
 import com.family.base.R
 import com.family.base.data.local.dao.NestedItemsStats
 import com.family.base.data.local.entity.FolderEntity
 import com.family.base.data.local.entity.ItemEntity
 import com.family.base.databinding.ActivityItemDetailBinding
+import com.family.base.ui.CatalogAdapter
 import com.family.base.ui.FullscreenImageActivity
 import com.family.base.ui.ItemDetailActivity
 import com.family.base.ui.viewmodel.MainViewModel
@@ -31,13 +33,19 @@ import java.util.Locale
  *  - переходы внутрь вложенной папки или предмета.
  *
  * 🆕 v24.2.8 (14.12.2026):
- *  - Сортировка вложенных предметов теперь соответствует глобальной
- *    (применяется в MainViewModel.sortNestedItems).
- *  - Строка «📦 Вложения: X шт. | 💰 Стоимость: Y ₽» перенесена
- *    из секции "Вложенные" в priceRow (tvNestedStatsInline) —
- *    сразу после цены предмета.
+ *  - Сортировка вложенных предметов соответствует глобальной.
+ *  - Строка «📦 Вложения: X шт. | 💰 Стоимость: Y ₽» перенесена в priceRow.
  *
- * НЕ управляет режимом view/edit — этим занимается ItemViewController.
+ * 🆕 v24.3.19 (24.12.2026): РЕВИЗИЯ У ВЛОЖЕННЫХ ПРЕДМЕТОВ.
+ *  Раньше бейдж ревизии (🔴 / 🟡) показывался только в верхнем списке
+ *  (CatalogAdapter.bindRevision). Вложенные предметы (Полка → Пакет → Чай)
+ *  рисовались здесь без ревизии — её просто не заполняли.
+ *  Теперь для вложенных ПРЕДМЕТОВ биндится то же самое:
+ *    🔴 Ревизия не проводилась — если даты ревизии нет;
+ *    🟡 Ревизия: N назад — если прошло больше порога из настроек;
+ *    иначе — скрыто.
+ *  Для вложенных ПАПОК ревизия не показывается (как и в верхнем списке).
+ *  Layout менять не пришлось: item_catalog_entry уже содержит revisionInfo.
  */
 class ItemNestedController(
     private val activity: AppCompatActivity,
@@ -48,6 +56,10 @@ class ItemNestedController(
     private val onOpenNestedItem: (String) -> Unit
 ) {
     private val TAG = "ItemNestedController"
+
+    private companion object {
+        const val DAY_MS = 24L * 60L * 60L * 1000L
+    }
 
     /**
      * 🆕 v24.2.8: форматтер для стоимости вложений.
@@ -65,9 +77,6 @@ class ItemNestedController(
     fun loadNestedContent() {
         val id = itemIdProvider() ?: return
 
-        // 🆕 v24.2.8: callback теперь принимает 3 параметра
-        // (folders, items, stats). Сортировка items уже применена
-        // в MainViewModel.getNestedContent через sortNestedItems().
         viewModel.getNestedContent(id) { folders, items, stats ->
             binding.nestedContainer.removeAllViews()
 
@@ -75,12 +84,10 @@ class ItemNestedController(
 
             if (totalChildren == 0) {
                 binding.tvNestedEmpty.visibility = View.VISIBLE
-                // 🆕 v24.2.8: если вложений нет — скрываем строку статистики в priceRow
                 binding.tvNestedStatsInline.visibility = View.GONE
             } else {
                 binding.tvNestedEmpty.visibility = View.GONE
 
-                // 🆕 v24.2.8: отображаем строку со статистикой в priceRow
                 updateInlineStats(stats)
 
                 folders.forEach { folder ->
@@ -102,15 +109,8 @@ class ItemNestedController(
     }
 
     // ============================================================
-    // 🆕 v24.2.8 (14.12.2026): СТРОКА СО СТАТИСТИКОЙ ВЛОЖЕНИЙ В priceRow
+    // СТРОКА СО СТАТИСТИКОЙ ВЛОЖЕНИЙ В priceRow
     // ============================================================
-    /**
-     * Обновляет TextView tvNestedStatsInline в строке цены.
-     * Формат: "📦 Вложения: X шт. | 💰 Стоимость: Y ₽"
-     *
-     * Если stats == null или totalCount == 0 — скрываем строку.
-     * Если totalPrice == 0 — показываем только количество.
-     */
     private fun updateInlineStats(stats: NestedItemsStats?) {
         if (stats == null || stats.totalCount <= 0) {
             binding.tvNestedStatsInline.visibility = View.GONE
@@ -131,13 +131,7 @@ class ItemNestedController(
     }
 
     private fun pluralItems(n: Int): String {
-        val mod10 = n % 10
-        val mod100 = n % 100
-        return when {
-            mod10 == 1 && mod100 != 11 -> "шт."
-            mod10 in 2..4 && mod100 !in 12..14 -> "шт."
-            else -> "шт."
-        }
+        return "шт."
     }
 
     private fun formatMoney(value: Double): String {
@@ -164,6 +158,7 @@ class ItemNestedController(
         val info = view.findViewById<TextView>(R.id.info)
         val expiryInfo = view.findViewById<TextView>(R.id.expiryInfo)
         val lentInfo = view.findViewById<TextView>(R.id.lentInfo)
+        val revisionInfo = view.findViewById<TextView>(R.id.revisionInfo)
         val colorBar = view.findViewById<View>(R.id.colorBar)
 
         val iconFile = ImageUtils.getLocalImageFile(activity, "folder_${folder.id}")
@@ -183,6 +178,9 @@ class ItemNestedController(
         expiryInfo.visibility = View.GONE
         lentInfo.visibility = View.GONE
 
+        // 🆕 v24.3.19: у папок ревизии нет — как и в верхнем списке
+        revisionInfo.visibility = View.GONE
+
         colorBar.setBackgroundColor(
             ContextCompat.getColor(activity, R.color.colorNormal)
         )
@@ -201,6 +199,7 @@ class ItemNestedController(
         val info = view.findViewById<TextView>(R.id.info)
         val expiryInfo = view.findViewById<TextView>(R.id.expiryInfo)
         val lentInfo = view.findViewById<TextView>(R.id.lentInfo)
+        val revisionInfo = view.findViewById<TextView>(R.id.revisionInfo)
         val colorBar = view.findViewById<View>(R.id.colorBar)
 
         val localFile = ImageUtils.getLocalImageFile(activity, item.id)
@@ -267,6 +266,9 @@ class ItemNestedController(
             lentInfo.visibility = View.GONE
         }
 
+        // 🆕 v24.3.19: ревизия вложенного предмета — как в верхнем списке
+        bindRevision(revisionInfo, item)
+
         val colorRes = when {
             item.isLent -> android.R.color.holo_orange_light
             item.isExpired -> R.color.colorExpired
@@ -278,6 +280,72 @@ class ItemNestedController(
         view.setOnClickListener { openNestedItem(item) }
 
         return view
+    }
+
+    // ============================================================
+    // 🆕 v24.3.19: РЕВИЗИЯ (логика 1-в-1 как в CatalogAdapter)
+    // ============================================================
+
+    /**
+     * Показывает бейдж ревизии вложенного предмета:
+     *  - ревизии не было → 🔴 «Ревизия не проводилась»;
+     *  - прошло больше порога из настроек → 🟡 «Ревизия: ... назад»;
+     *  - иначе — скрыто.
+     */
+    private fun bindRevision(revisionInfo: TextView, item: ItemEntity) {
+        val thresholdDays = getRevisionWarningDays()
+        val thresholdMs = thresholdDays.toLong() * DAY_MS
+        val last = item.lastRevisionDate
+
+        if (last == null || last <= 0L) {
+            revisionInfo.visibility = View.VISIBLE
+            revisionInfo.text = "🔴 Ревизия не проводилась"
+            revisionInfo.setTextColor(
+                ContextCompat.getColor(activity, android.R.color.holo_red_dark)
+            )
+            return
+        }
+
+        val ageMs = System.currentTimeMillis() - last
+        if (ageMs <= thresholdMs) {
+            revisionInfo.visibility = View.GONE
+            return
+        }
+
+        revisionInfo.visibility = View.VISIBLE
+        revisionInfo.text = "🟡 Ревизия: ${formatRevisionAge(ageMs)} назад"
+        revisionInfo.setTextColor(
+            ContextCompat.getColor(activity, android.R.color.holo_orange_dark)
+        )
+    }
+
+    /** Порог «давно не было ревизии» из настроек (общий ключ с CatalogAdapter). */
+    private fun getRevisionWarningDays(): Int {
+        return try {
+            val prefs = activity.getSharedPreferences(
+                BaseApplication.PREFS_NAME,
+                android.content.Context.MODE_PRIVATE
+            )
+            prefs.getInt(
+                CatalogAdapter.PREF_REVISION_WARNING_DAYS,
+                CatalogAdapter.DEFAULT_REVISION_WARNING_DAYS
+            )
+        } catch (e: Exception) {
+            CatalogAdapter.DEFAULT_REVISION_WARNING_DAYS
+        }
+    }
+
+    /** Тот же формат возраста, что в верхнем списке: «2 г. 3 мес.», «5 мес.», «12 дн.». */
+    private fun formatRevisionAge(ageMs: Long): String {
+        val totalDays = (ageMs / DAY_MS).toInt().coerceAtLeast(0)
+        val years = totalDays / 365
+        val months = (totalDays % 365) / 30
+        return when {
+            years >= 1 && months >= 1 -> "$years г. $months мес."
+            years >= 1 -> "$years г."
+            months >= 1 -> "$months мес."
+            else -> "$totalDays дн."
+        }
     }
 
     // ============================================================
