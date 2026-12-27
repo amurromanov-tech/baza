@@ -2,6 +2,7 @@ package com.family.base.data.local.dao
 
 import androidx.room.*
 import com.family.base.data.local.entity.ItemEntity
+import com.family.base.data.stats.StatsItem
 
 @Dao
 interface ItemDao {
@@ -37,6 +38,15 @@ interface ItemDao {
 
     @Query("SELECT * FROM items WHERE isArchived = 0 AND isDeleted = 0")
     suspend fun getAllItems(): List<ItemEntity>
+
+    /**
+     * 🆕 v24.3.19 (27.12.2026): лёгкая проекция для расчёта статистики
+     * (CatalogStatsCalculator). Читаются только нужные поля — без полной
+     * сущности. Условия те же, что у getAllItems: без архива и без удалённых.
+     * Вызывается один раз на загрузку списка.
+     */
+    @Query("SELECT id, parentId, parentItemId, price, quantity FROM items WHERE isArchived = 0 AND isDeleted = 0")
+    suspend fun getItemsForStats(): List<StatsItem>
 
     @Query("SELECT * FROM items WHERE parentId = :parentId AND isArchived = 0 AND isDeleted = 0")
     suspend fun getItemsByParent(parentId: String?): List<ItemEntity>
@@ -750,28 +760,6 @@ interface ItemDao {
     // 🆕 v24.2.8 (15.12.2026): СТАТИСТИКА ВЛОЖЕНИЙ (ЛЮБАЯ ГЛУБИНА, С УЧЁТОМ ПАПОК)
     // ============================================================
 
-    /**
-     * Рекурсивно считает количество физических единиц и суммарную
-     * стоимость всех вложений предмета (на любую глубину, до 10 уровней).
-     *
-     * 🆕 Теперь учитывает И предметы внутри предметов, И предметы внутри папок,
-     * вложенных в предмет.
-     *
-     * Пример:
-     *   📦 Стол (rootItemId)
-     *     📁 Полка1 (папка, parentItemId = "стол")
-     *           📦 Крупа (parentId = "полка1")
-     *           📦 Чай (parentId = "полка1")
-     *     📁 Полка2 (папка, parentItemId = "стол")
-     *           📦 Мешок (parentId = "полка2")
-     *                 📦 Сахар (parentItemId = "мешок")
-     *
-     * Для «Стола» вернёт:
-     *   totalCount = 1 (крупа) + 1 (чай) + 1 (мешок) + 1 (сахар) = 4
-     *   totalPrice = сумма цен всех четырёх предметов
-     *
-     * Если вложений нет — возвращает NestedItemsStats(0, 0.0).
-     */
     @Query("""
         WITH RECURSIVE
         descendants(type, id, depth) AS (
@@ -844,10 +832,9 @@ data class CountryCountRow(
 // ============================================================
 
 /**
- * Результат рекурсивного подсчёта всех вложений предмета.
+ * Результат подсчёта всех вложений предмета.
  * @property totalCount Общее количество физических единиц
- * (с учётом quantity каждого потомка). Например, если вложен
- * «Вентилятор» с quantity=2, totalCount увеличится на 2.
+ * (с учётом quantity каждого потомка).
  * @property totalPrice Суммарная стоимость всех вложений
  * (price × quantity для каждого потомка).
  */
