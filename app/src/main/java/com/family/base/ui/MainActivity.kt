@@ -61,6 +61,20 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.util.Calendar
 
+/**
+ * 🆕 v24.3.19 (27.12.2026): УСКОРЕНИЕ ПЕРЕХОДОВ МЕЖДУ ПАПКАМИ.
+ *
+ * Причина тормозов: на каждый новый список (currentEntries) запускался
+ * каскад статистики, а loadNestedItemStats() перебирал ВСЕ предметы базы
+ * с вложениями (getItemIdsWithChildren) и для каждого делал рекурсивный
+ * запрос getNestedItemsStats() — десятки-сотни запросов на каждый переход.
+ *
+ * Теперь:
+ *  - loadNestedItemStats() считает статистику ТОЛЬКО для предметов,
+ *    которые реально видны на текущем экране;
+ *  - добавлены TIMING-логи по loadSystemFolderCounters / loadFolderStats /
+ *    loadNestedItemStats, чтобы видеть, сколько миллисекунд занимает каждый шаг.
+ */
 class MainActivity : AppCompatActivity() {
 
     private lateinit var binding: ActivityMainBinding
@@ -574,6 +588,7 @@ class MainActivity : AppCompatActivity() {
     private fun loadSystemFolderCounters() {
         lifecycleScope.launch {
             try {
+                val t0 = System.currentTimeMillis()
                 val counters = withContext(Dispatchers.IO) {
                     val homeTasks = db.taskDao().getActiveCount()
                     val purchasesStats = db.itemDao()
@@ -603,6 +618,10 @@ class MainActivity : AppCompatActivity() {
                     )
                 }
                 adapter.setSystemFolderCounters(counters)
+                Logger.log(
+                    TAG,
+                    "TIMING loadSystemFolderCounters (запросы) took ${System.currentTimeMillis() - t0}ms"
+                )
                 loadFolderStats()
             } catch (e: Exception) {
                 Logger.log(TAG, "loadSystemFolderCounters error: ${e.message}")
@@ -613,6 +632,7 @@ class MainActivity : AppCompatActivity() {
     private fun loadFolderStats() {
         lifecycleScope.launch {
             try {
+                val t0 = System.currentTimeMillis()
                 val entries = viewModel.currentEntries.value ?: return@launch
                 val ordinaryFolderIds = entries
                     .filterIsInstance<FolderEntity>()
@@ -634,6 +654,11 @@ class MainActivity : AppCompatActivity() {
                 }
                 adapter.setFolderStats(statsMap)
                 adapter.setPurchasesStats(purchasesStats)
+                Logger.log(
+                    TAG,
+                    "TIMING loadFolderStats: папок=${ordinaryFolderIds.size}, " +
+                        "took ${System.currentTimeMillis() - t0}ms"
+                )
                 loadNestedItemStats()
             } catch (e: Exception) {
                 Logger.log(TAG, "loadFolderStats error: ${e.message}")
@@ -641,21 +666,47 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    /**
+     * 🆕 v24.3.19: статистика вложений считается ТОЛЬКО для предметов,
+     * которые видны на текущем экране, а не для всей базы.
+     *
+     * Раньше здесь перебирались все предметы базы с детьми
+     * (getItemIdsWithChildren) — сотни рекурсивных запросов на каждый переход.
+     */
     private fun loadNestedItemStats() {
         lifecycleScope.launch {
             try {
+                val t0 = System.currentTimeMillis()
+
+                val entries = viewModel.currentEntries.value
+                val visibleItems = entries?.filterIsInstance<ItemEntity>() ?: emptyList()
+
+                if (visibleItems.isEmpty()) {
+                    adapter.setNestedItemStats(emptyMap())
+                    Logger.log(
+                        TAG,
+                        "TIMING loadNestedItemStats: предметов на экране нет — пропуск " +
+                            "(${System.currentTimeMillis() - t0}ms)"
+                    )
+                    return@launch
+                }
+
                 val statsMap = withContext(Dispatchers.IO) {
-                    val parentIds = db.itemDao().getItemIdsWithChildren()
                     val map = mutableMapOf<String, NestedItemsStats>()
-                    for (id in parentIds) {
-                        val stats = db.itemDao().getNestedItemsStats(id)
+                    for (item in visibleItems) {
+                        val stats = db.itemDao().getNestedItemsStats(item.id)
                         if (stats.totalCount > 0) {
-                            map[id] = stats
+                            map[item.id] = stats
                         }
                     }
                     map
                 }
                 adapter.setNestedItemStats(statsMap)
+                Logger.log(
+                    TAG,
+                    "TIMING loadNestedItemStats: на экране=${visibleItems.size}, " +
+                        "с вложениями=${statsMap.size}, took ${System.currentTimeMillis() - t0}ms"
+                )
             } catch (e: Exception) {
                 Logger.log(TAG, "loadNestedItemStats error: ${e.message}")
             }
