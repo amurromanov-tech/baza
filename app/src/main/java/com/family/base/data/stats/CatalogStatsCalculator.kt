@@ -99,6 +99,7 @@ object CatalogStatsCalculator {
 
         // 2. Поддеревья
         val computer = Computer(
+            itemById = itemById,
             itemsByFolder = itemsByFolder,
             itemsByItem = itemsByItem,
             foldersByFolder = foldersByFolder,
@@ -140,6 +141,7 @@ object CatalogStatsCalculator {
     // РЕКУРСИВНЫЙ ОБХОД С МЕМОИЗАЦИЕЙ
     // ============================================================
     private class Computer(
+        private val itemById: Map<String, StatsItem>,
         private val itemsByFolder: Map<String, List<StatsItem>>,
         private val itemsByItem: Map<String, List<StatsItem>>,
         private val foldersByFolder: Map<String, List<String>>,
@@ -152,23 +154,14 @@ object CatalogStatsCalculator {
         /** Предмет + всё, что внутри него. */
         fun itemTotals(id: String): Totals {
             itemMemo[id]?.let { return it }
+            val self = itemById[id] ?: return Totals()
+
             val mark = "i:$id"
             if (!visiting.add(mark)) return Totals() // защита от циклов
 
             var rows = 1
-            var quantity = 0
-            var priceSum = 0.0
-
-            // сам предмет берём из списка детей «по папке»/«по предмету» не получится —
-            // поэтому его данные ищутся в переданных списках ниже (см. findItem).
-            val self = findItem(id)
-            if (self == null) {
-                visiting.remove(mark)
-                return Totals()
-            }
-
-            quantity = self.quantity
-            priceSum = (self.price ?: 0.0) * self.quantity
+            var quantity = self.quantity
+            var priceSum = (self.price ?: 0.0) * self.quantity
 
             itemsByItem[id]?.forEach { child ->
                 val t = itemTotals(child.id)
@@ -216,22 +209,6 @@ object CatalogStatsCalculator {
             val result = Totals(rows, quantity, priceSum)
             folderMemo[id] = result
             return result
-        }
-
-        /**
-         * Данные самого предмета. Хранятся в отдельной карте, чтобы
-         * itemTotals мог начать с «себя».
-         */
-        private val itemById: HashMap<String, StatsItem> = HashMap()
-
-        init {
-            // заполняется через регистрацию — см. registerItem
-        }
-
-        private fun findItem(id: String): StatsItem? = itemById[id]
-
-        fun registerItem(item: StatsItem) {
-            itemById[item.id] = item
         }
     }
 }
