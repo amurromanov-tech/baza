@@ -37,6 +37,13 @@ data class SyncProgress(
     val message: String
 )
 
+/**
+ * 🆕 v24.3.19 (27.12.2026): УСКОРЕНИЕ ПЕРЕХОДОВ МЕЖДУ ПАПКАМИ.
+ * В loadContents():
+ *  - getAllItems() (все предметы базы) вызывается ТОЛЬКО при активном поиске —
+ *    для обычного списка он не нужен, а раньше читался на каждый переход;
+ *  - добавлены TIMING-логи по каждому запросу (folders / items / itemsWithChildren).
+ */
 class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private val _searchQuery = MutableLiveData<String?>(null)
@@ -58,9 +65,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
      * 🆕 v21.1.0: репозиторий рецептов.
      * Используется для ensureRecipesFolders — идемпотентное создание
      * трёх системных папок «🍳 Рецепты» / «🤖 Рецепты ИИ» / «📝 Мои рецепты»
-     * при первом запуске. CRUD рецептов идёт из RecipeListActivity /
-     * RecipeEditActivity через свой экземпляр RecipesRepository
-     * (или через RecipeViewModel — решим в Шаге 1.4).
+     * при первом запуске.
      */
     private val recipesRepository = RecipesRepository(
         db = db,
@@ -71,8 +76,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
      * 🆕 v23.4.9: репозиторий файлового менеджера.
      * Используется только для ensureFileManagerFolder — создание
      * системной папки «📁 Файловый менеджер» при первом запуске.
-     * Листинг файлов идёт из FileManagerViewModel (у него свой
-     * экземпляр FileManagerRepository).
      */
     private val fileManagerRepository = FileManagerRepository(db)
 
@@ -180,9 +183,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             Logger.log(TAG, "Error ensuring system folder: ${e.message}")
         }
 
-        // ============================================================
-        // 🆕 v20.4.9: системная папка «🖼️ Галерея».
-        // ============================================================
         try {
             galleryRepository.ensureGalleryFolder(currentUser)
             Logger.log(TAG, "checkFirstLaunch: system folder 'gallery' ensured")
@@ -190,9 +190,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             Logger.log(TAG, "Error ensuring gallery folder: ${e.message}")
         }
 
-        // ============================================================
-        // 🆕 v21.1.0: системные папки «Рецепты».
-        // ============================================================
         try {
             val (created, rootId) = recipesRepository.ensureRecipesFolders(currentUser)
             Logger.log(
@@ -204,13 +201,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             Logger.log(TAG, "Error ensuring recipes folders: ${e.message}")
         }
 
-        // ============================================================
-        // 🆕 v23.4.9: системная папка «📁 Файловый менеджер».
-        // Создаётся рядом с «🖼️ Галерея» и «🍳 Рецепты» — один раз
-        // при первом запуске. Содержимое (файлы) живёт на ПК через
-        // ZeroTier/WebDAV, в локальной БД хранится только запись
-        // папки для отображения в корне и перехвата клика в MainActivity.
-        // ============================================================
         try {
             fileManagerRepository.ensureFileManagerFolder(currentUser)
             Logger.log(TAG, "checkFirstLaunch: system folder 'file_manager' ensured")
@@ -305,10 +295,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 fixedCount++
                 Logger.log(TAG, "Cleared bad imageUrl for item '${item.name}' (was: $current, local file exists)")
             } else {
-                // 🆕 v24.1.16 (10.12.2026): FIX бага "битого" imageUrl.
-                // Если imageUrl "битый" (не соответствует формату "images/<id>.jpg")
-                // И локального файла нет — очищаем imageUrl, чтобы не логировать
-                // эту запись при каждом старте приложения.
                 db.itemDao().clearImageUrl(item.id)
                 fixedCount++
                 Logger.log(TAG, "Cleared bad imageUrl for item '${item.name}' (was: $current, no local file)")
@@ -372,24 +358,43 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun loadContents() {
         viewModelScope.launch {
             try {
+                val t0 = System.currentTimeMillis()
                 val entries = mutableListOf<Any>()
                 withContext(Dispatchers.IO) {
-                    val folders = repository.getFolders(currentFolderId)
-                    val allItemsFromDb = db.itemDao().getAllItems()
-                    allItems = allItemsFromDb
-
+                    // 🆕 v24.3.19: поиск — как раньше (нужны все предметы);
+                    // обычный список — без чтения всей базы предметов.
                     if (!searchQuery.isNullOrEmpty()) {
+                        val tSearch = System.currentTimeMillis()
+                        val allItemsFromDb = db.itemDao().getAllItems()
+                        allItems = allItemsFromDb
+
                         val q = searchQuery!!
                         val foundItems = allItemsFromDb
                             .filter { it.name.contains(q, ignoreCase = true) }
                             .sortedBy { it.name.lowercase() }
                         entries.addAll(foundItems)
+
+                        Logger.log(
+                            TAG,
+                            "TIMING loadContents(search): всего предметов=${allItemsFromDb.size}, " +
+                                "найдено=${foundItems.size}, took ${System.currentTimeMillis() - tSearch}ms"
+                        )
                         return@withContext
                     }
 
+                    val tFolders = System.currentTimeMillis()
+                    val folders = repository.getFolders(currentFolderId)
+                    val dtFolders = System.currentTimeMillis() - tFolders
+
+                    val tItems = System.currentTimeMillis()
                     val itemsAtLevel = repository.getItems(currentFolderId)
+                    val dtItems = System.currentTimeMillis() - tItems
+
+                    val tChildren = System.currentTimeMillis()
                     val itemsWithChildrenIds: Set<String> =
                         db.itemDao().getItemIdsWithChildren().toSet()
+                    val dtChildren = System.currentTimeMillis() - tChildren
+
                     val (itemsWithChildren, itemsWithoutChildren) =
                         itemsAtLevel.partition { it.id in itemsWithChildrenIds }
 
@@ -404,10 +409,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     entries.addAll(bottomBlock)
 
                     // 🆕 v23.4.9: «Файловый менеджер» всегда последним в корне.
-                    // Пользователь хочет, чтобы эта системная папка была «прижата»
-                    // к самому низу списка — даже если добавятся новые папки.
-                    // Работает только в корне (currentFolderId == null), т.к.
-                    // в подпапках «Файловый менеджер» не отображается.
                     if (currentFolderId == null) {
                         val fmIndex = entries.indexOfFirst {
                             it is FolderEntity &&
@@ -428,6 +429,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         "loadContents: folder=$currentFolderId, " +
                             "top(folders=${folders.size}+withChildren=${itemsWithChildren.size}), " +
                             "bottom(withoutChildren=${bottomBlock.size}, sort=$sortOrder)"
+                    )
+                    Logger.log(
+                        TAG,
+                        "TIMING loadContents: folders=${dtFolders}ms, items=${dtItems}ms, " +
+                            "itemsWithChildren=${dtChildren}ms, всего=${System.currentTimeMillis() - t0}ms"
                     )
                 }
                 currentEntries.postValue(entries)
@@ -546,15 +552,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     // ============================================================
     // 🆕 v24.2.8 (14.12.2026): ВЛОЖЕННОЕ СОДЕРЖИМОЕ + СТАТИСТИКА
     // ============================================================
-    /**
-     * Загружает вложенное содержимое предмета (папки, предметы)
-     * и агрегированную статистику (количество + сумма) на любую глубину.
-     *
-     * Callback теперь принимает три параметра:
-     *  - folders: прямые вложенные папки;
-     *  - items: прямые вложенные предметы (уже отсортированы глобальной сортировкой);
-     *  - stats: агрегированная статистика по всем вложениям (любая глубина).
-     */
     fun getNestedContent(
         parentItemId: String,
         callback: (List<FolderEntity>, List<ItemEntity>, NestedItemsStats?) -> Unit
@@ -577,10 +574,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     /**
      * 🆕 v24.2.8 (14.12.2026): применяет глобальную сортировку
-     * (из настроек пользователя) к списку вложенных предметов.
-     *
-     * Используется в ItemNestedController, чтобы вложенные предметы
-     * сортировались так же, как и основные (по имени / цене / сроку / дате).
+     * к списку вложенных предметов.
      */
     fun sortNestedItems(items: List<ItemEntity>): List<ItemEntity> {
         val sortOrder = readSortOrder()
