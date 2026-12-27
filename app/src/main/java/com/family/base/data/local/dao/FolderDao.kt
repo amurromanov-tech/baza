@@ -2,6 +2,7 @@ package com.family.base.data.local.dao
 
 import androidx.room.*
 import com.family.base.data.local.entity.FolderEntity
+import com.family.base.data.stats.StatsFolder
 
 @Dao
 interface FolderDao {
@@ -68,6 +69,14 @@ interface FolderDao {
      */
     @Query("SELECT * FROM folders WHERE isDeleted = 0")
     suspend fun getAllLiveFolders(): List<FolderEntity>
+
+    /**
+     * 🆕 v24.3.19 (27.12.2026): лёгкая проекция для расчёта статистики
+     * (CatalogStatsCalculator). Только id и связи — для построения дерева
+     * в памяти. Читается один раз на загрузку списка.
+     */
+    @Query("SELECT id, parentId, parentItemId FROM folders WHERE isDeleted = 0")
+    suspend fun getFoldersForStats(): List<StatsFolder>
 
     // ============================================================
     // СИНХРОНИЗАЦИЯ
@@ -219,15 +228,6 @@ interface FolderDao {
     // 🆕 v19 (№10): TOMBSTONES
     // ============================================================
 
-    /**
-     * Пометить папку как удалённую (tombstone).
-     *
-     * Нельзя вызывать для системных папок (isSystem = 1) — проверка
-     * на уровне репозитория. Здесь только UPDATE.
-     *
-     * syncStatus = 'pending' → уедет через outbox.
-     * deleteConfirmed = 0 → ещё не подтверждено PUSH'ем.
-     */
     @Query("""
         UPDATE folders SET
             isDeleted = 1,
@@ -240,15 +240,9 @@ interface FolderDao {
     """)
     suspend fun markFolderDeleted(folderId: String, date: Long, user: String?)
 
-    /**
-     * Подтвердить tombstone после успешного PUSH в changelog.
-     */
     @Query("UPDATE folders SET deleteConfirmed = 1 WHERE id = :folderId")
     suspend fun confirmFolderDeleted(folderId: String)
 
-    /**
-     * Подтверждённые tombstones старше указанного времени — для cleanup.
-     */
     @Query("""
         SELECT id FROM folders
         WHERE isDeleted = 1
@@ -258,15 +252,9 @@ interface FolderDao {
     """)
     suspend fun getConfirmedFoldersOlderThan(thresholdMs: Long): List<String>
 
-    /**
-     * Физическое удаление подтверждённых tombstones по списку id.
-     */
     @Query("DELETE FROM folders WHERE id IN (:ids)")
     suspend fun hardDeleteConfirmedFolders(ids: List<String>)
 
-    /**
-     * Все tombstones — для диагностики.
-     */
     @Query("SELECT * FROM folders WHERE isDeleted = 1")
     suspend fun getAllTombstones(): List<FolderEntity>
 }
