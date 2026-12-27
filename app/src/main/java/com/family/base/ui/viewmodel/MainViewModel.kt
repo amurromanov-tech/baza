@@ -15,6 +15,8 @@ import com.family.base.data.repository.FileManagerRepository
 import com.family.base.data.repository.GalleryRepository
 import com.family.base.data.repository.RecipesRepository
 import com.family.base.data.repository.TaskRepository
+import com.family.base.data.stats.CatalogStatsCalculator
+import com.family.base.data.stats.CatalogStatsResult
 import com.family.base.ui.SyncStatus
 import com.family.base.util.Logger
 import kotlinx.coroutines.Dispatchers
@@ -39,10 +41,16 @@ data class SyncProgress(
 
 /**
  * 🆕 v24.3.19 (27.12.2026): УСКОРЕНИЕ ПЕРЕХОДОВ МЕЖДУ ПАПКАМИ.
- * В loadContents():
- *  - getAllItems() (все предметы базы) вызывается ТОЛЬКО при активном поиске —
- *    для обычного списка он не нужен, а раньше читался на каждый переход;
- *  - добавлены TIMING-логи по каждому запросу (folders / items / itemsWithChildren).
+ *
+ * Убраны тяжёлые рекурсивные SQL на каждый переход:
+ *  - getItemIdsWithChildren() (~340 мс) → берётся из снимка статистики;
+ *  - getFolderStatsDeep() (~0,5–0,8 с) → MainActivity берёт готовые карты
+ *    из того же снимка.
+ *
+ * Снимок [refreshCatalogStats] читает две лёгкие проекции
+ * (items: id/parentId/parentItemId/price/quantity; folders: id/parentId/parentItemId)
+ * и считает всё в памяти за O(N) — один раз на загрузку списка.
+ * При 10 000+ предметов остаётся линейным.
  */
 class MainViewModel(application: Application) : AndroidViewModel(application) {
 
@@ -53,30 +61,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val repository = CatalogRepository(db)
     private val taskRepository = TaskRepository(application.applicationContext, db)
 
-    /**
-     * 🆕 v20.4.9: репозиторий галереи.
-     * Используется только для ensureGalleryFolder — создание системной
-     * папки «🖼️ Галерея» при первом запуске. Листинг фото идёт из
-     * GalleryViewModel (у него свой экземпляр GalleryRepository).
-     */
     private val galleryRepository = GalleryRepository(db)
 
-    /**
-     * 🆕 v21.1.0: репозиторий рецептов.
-     * Используется для ensureRecipesFolders — идемпотентное создание
-     * трёх системных папок «🍳 Рецепты» / «🤖 Рецепты ИИ» / «📝 Мои рецепты»
-     * при первом запуске.
-     */
     private val recipesRepository = RecipesRepository(
         db = db,
         appContext = application.applicationContext
     )
 
-    /**
-     * 🆕 v23.4.9: репозиторий файлового менеджера.
-     * Используется только для ensureFileManagerFolder — создание
-     * системной папки «📁 Файловый менеджер» при первом запуске.
-     */
     private val fileManagerRepository = FileManagerRepository(db)
 
     private val tokenStorage = TokenStorage(application)
@@ -136,6 +127,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private var allItems: List<ItemEntity> = emptyList()
     private var searchQuery: String? = null
 
+    /**
+     * 🆕 v24.3.19: последний снимок статистики (папки, вложенные предметы,
+     * «у кого есть дети»). Пересчитывается в loadContents().
+     */
+    @Volatile
+    private var catalogStats: CatalogStatsResult? = null
+
     private companion object {
         const val PREFS_SORT_ORDER = "sort_order"
         const val SORT_BY_NAME = "По имени"
@@ -152,6 +150,53 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun getCurrentFolderId(): String? = currentFolderId
+
+    // ============================================================
+    // 🆕 v24.3.19: СНИМОК СТАТИСТИКИ
+    // ============================================================
+
+    /**
+     * Последний рассчитанный снимок (может быть null до первого loadContents).
+     */
+    fun getCachedCatalogStats(): CatalogStatsResult? = catalogStats
+
+    /**
+     * Снимок статистики: если ещё не считали — считаем.
+     * Используется MainActivity для статистики папок и вложений.
+     */
+    suspend fun getOrLoadCatalogStats(): CatalogStatsResult {
+        return catalogStats ?: refreshCatalogStats()
+    }
+
+    /**
+     * Пересчёт снимка из двух лёгких проекций + расчёт в памяти.
+     * Вызывается в loadContents() — один раз на загрузку списка.
+     */
+    private suspend fun refreshCatalogStats(): CatalogStatsResult {
+        val t0 = System.currentTimeMillis()
+
+        val tItems = System.currentTimeMillis()
+        val items = db.itemDao().getItemsForStats()
+        val dtItems = System.currentTimeMillis() - tItems
+
+        val tFolders = System.currentTimeMillis()
+        val folders = db.folderDao().getFoldersForStats()
+        val dtFolders = System.currentTimeMillis() - tFolders
+
+        val tCalc = System.currentTimeMillis()
+        val result = CatalogStatsCalculator.compute(items, folders)
+        val dtCalc = System.currentTimeMillis() - tCalc
+
+        catalogStats = result
+
+        Logger.log(
+            TAG,
+            "TIMING refreshCatalogStats: items=${items.size} (${dtItems}ms), " +
+                "folders=${folders.size} (${dtFolders}ms), расчёт=${dtCalc}ms, " +
+                "всего=${System.currentTimeMillis() - t0}ms"
+        )
+        return result
+    }
 
     // ============================================================
     // ИСТОРИЯ (делегат HistoryViewModel)
@@ -390,10 +435,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     val itemsAtLevel = repository.getItems(currentFolderId)
                     val dtItems = System.currentTimeMillis() - tItems
 
-                    val tChildren = System.currentTimeMillis()
-                    val itemsWithChildrenIds: Set<String> =
-                        db.itemDao().getItemIdsWithChildren().toSet()
-                    val dtChildren = System.currentTimeMillis() - tChildren
+                    // 🆕 v24.3.19: вместо тяжёлого getItemIdsWithChildren() (~340 мс)
+                    // берём из снимка статистики (лёгкие проекции + расчёт в памяти).
+                    val tStats = System.currentTimeMillis()
+                    val stats = refreshCatalogStats()
+                    val itemsWithChildrenIds: Set<String> = stats.idsWithChildren
+                    val dtStats = System.currentTimeMillis() - tStats
 
                     val (itemsWithChildren, itemsWithoutChildren) =
                         itemsAtLevel.partition { it.id in itemsWithChildrenIds }
@@ -433,7 +480,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     Logger.log(
                         TAG,
                         "TIMING loadContents: folders=${dtFolders}ms, items=${dtItems}ms, " +
-                            "itemsWithChildren=${dtChildren}ms, всего=${System.currentTimeMillis() - t0}ms"
+                            "stats=${dtStats}ms, всего=${System.currentTimeMillis() - t0}ms"
                     )
                 }
                 currentEntries.postValue(entries)
