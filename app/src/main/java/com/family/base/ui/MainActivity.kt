@@ -49,11 +49,12 @@ import com.family.base.ui.viewmodel.MainViewModel
 import com.family.base.ui.viewmodel.SyncPhase
 import com.family.base.ui.viewmodel.SyncProgress
 import com.family.base.util.AppLifecycleObserver
-import com.family.base.util.DisplayPreferences // 🆕 v24.2.9: Импорт настроек отображения
+import com.family.base.util.DisplayPreferences
 import com.family.base.util.ImageUtils
 import com.family.base.util.Logger
 import com.family.base.util.TaskReminderPreferences
 import com.google.android.material.snackbar.Snackbar
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -64,16 +65,14 @@ import java.util.Calendar
 /**
  * 🆕 v24.3.19 (27.12.2026): УСКОРЕНИЕ ПЕРЕХОДОВ МЕЖДУ ПАПКАМИ.
  *
- * Причина тормозов: на каждый новый список (currentEntries) запускался
- * каскад статистики, а loadNestedItemStats() перебирал ВСЕ предметы базы
- * с вложениями (getItemIdsWithChildren) и для каждого делал рекурсивный
- * запрос getNestedItemsStats() — десятки-сотни запросов на каждый переход.
+ * Было (по замерам): ~340 мс getItemIdsWithChildren + 0,5–0,8 с getFolderStatsDeep,
+ * причём статистика считалась дважды (observer + onResume).
  *
  * Теперь:
- *  - loadNestedItemStats() считает статистику ТОЛЬКО для предметов,
- *    которые реально видны на текущем экране;
- *  - добавлены TIMING-логи по loadSystemFolderCounters / loadFolderStats /
- *    loadNestedItemStats, чтобы видеть, сколько миллисекунд занимает каждый шаг.
+ *  - каскад статистики использует ОДИН снимок ViewModel
+ *    (viewModel.getOrLoadCatalogStats(): лёгкие проекции + расчёт в памяти);
+ *  - предыдущие расчёты отменяются (folderStatsJob / nestedStatsJob) — нет дублей;
+ *  - счётчик «Покупок» тоже берётся из снимка (без отдельного CTE).
  */
 class MainActivity : AppCompatActivity() {
 
@@ -93,6 +92,10 @@ class MainActivity : AppCompatActivity() {
     private val repeatHandler = Handler(Looper.getMainLooper())
     private var repeatRunnable: Runnable? = null
     private var pendingSyncAfterZeroTier = false
+
+    /** 🆕 v24.3.19: задачи каскада статистики (отменяем предыдущие, чтобы не дублировать). */
+    private var folderStatsJob: Job? = null
+    private var nestedStatsJob: Job? = null
 
     private val postNotificationsLauncher = registerForActivityResult(
         ActivityResultContracts.RequestPermission()
@@ -585,16 +588,19 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    /**
+     * Счётчики системных папок. «Покупки» теперь берутся из снимка статистики
+     * (без отдельного рекурсивного CTE).
+     */
     private fun loadSystemFolderCounters() {
         lifecycleScope.launch {
             try {
                 val t0 = System.currentTimeMillis()
                 val counters = withContext(Dispatchers.IO) {
+                    val stats = viewModel.getOrLoadCatalogStats()
+
                     val homeTasks = db.taskDao().getActiveCount()
-                    val purchasesStats = db.itemDao()
-                        .getFolderStatsDeep(listOf(FolderEntity.SYSTEM_ID_PURCHASES))
-                        .firstOrNull()
-                    val purchasesItems = purchasesStats?.itemCount ?: 0
+                    val purchasesItems = stats.folderStats[FolderEntity.SYSTEM_ID_PURCHASES]?.itemCount ?: 0
                     val shoppingList = db.itemDao()
                         .countItemsInFolderShallow(FolderEntity.SYSTEM_ID_SHOPPING_LIST)
                     val recipesAi = try {
@@ -620,38 +626,41 @@ class MainActivity : AppCompatActivity() {
                 adapter.setSystemFolderCounters(counters)
                 Logger.log(
                     TAG,
-                    "TIMING loadSystemFolderCounters (запросы) took ${System.currentTimeMillis() - t0}ms"
+                    "TIMING loadSystemFolderCounters took ${System.currentTimeMillis() - t0}ms"
                 )
                 loadFolderStats()
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 Logger.log(TAG, "loadSystemFolderCounters error: ${e.message}")
             }
         }
     }
 
+    /**
+     * 🆕 v24.3.19: статистика папок берётся из снимка ViewModel (расчёт в памяти).
+     * Предыдущий расчёт отменяется — нет дублей при быстрых переходах.
+     */
     private fun loadFolderStats() {
-        lifecycleScope.launch {
+        folderStatsJob?.cancel()
+        folderStatsJob = lifecycleScope.launch {
             try {
                 val t0 = System.currentTimeMillis()
                 val entries = viewModel.currentEntries.value ?: return@launch
+
+                val stats = withContext(Dispatchers.IO) { viewModel.getOrLoadCatalogStats() }
+
                 val ordinaryFolderIds = entries
                     .filterIsInstance<FolderEntity>()
                     .filter { !it.isSystem }
                     .map { it.id }
-                val (statsMap, purchasesStats) = withContext(Dispatchers.IO) {
-                    val map: Map<String, FolderStatsRow> =
-                        if (ordinaryFolderIds.isEmpty()) {
-                            emptyMap()
-                        } else {
-                            db.itemDao()
-                                .getFolderStatsDeep(ordinaryFolderIds)
-                                .associateBy { it.folderId }
-                        }
-                    val pStats = db.itemDao()
-                        .getFolderStatsDeep(listOf(FolderEntity.SYSTEM_ID_PURCHASES))
-                        .firstOrNull()
-                    Pair(map, pStats)
-                }
+
+                val statsMap: Map<String, FolderStatsRow> = ordinaryFolderIds
+                    .mapNotNull { id -> stats.folderStats[id] }
+                    .associateBy { it.folderId }
+
+                val purchasesStats = stats.folderStats[FolderEntity.SYSTEM_ID_PURCHASES]
+
                 adapter.setFolderStats(statsMap)
                 adapter.setPurchasesStats(purchasesStats)
                 Logger.log(
@@ -660,6 +669,8 @@ class MainActivity : AppCompatActivity() {
                         "took ${System.currentTimeMillis() - t0}ms"
                 )
                 loadNestedItemStats()
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 Logger.log(TAG, "loadFolderStats error: ${e.message}")
             }
@@ -667,14 +678,12 @@ class MainActivity : AppCompatActivity() {
     }
 
     /**
-     * 🆕 v24.3.19: статистика вложений считается ТОЛЬКО для предметов,
-     * которые видны на текущем экране, а не для всей базы.
-     *
-     * Раньше здесь перебирались все предметы базы с детьми
-     * (getItemIdsWithChildren) — сотни рекурсивных запросов на каждый переход.
+     * 🆕 v24.3.19: статистика вложений — из снимка ViewModel, только для
+     * предметов текущего экрана. Повторный расчёт отменяет предыдущий.
      */
     private fun loadNestedItemStats() {
-        lifecycleScope.launch {
+        nestedStatsJob?.cancel()
+        nestedStatsJob = lifecycleScope.launch {
             try {
                 val t0 = System.currentTimeMillis()
 
@@ -691,22 +700,24 @@ class MainActivity : AppCompatActivity() {
                     return@launch
                 }
 
-                val statsMap = withContext(Dispatchers.IO) {
-                    val map = mutableMapOf<String, NestedItemsStats>()
-                    for (item in visibleItems) {
-                        val stats = db.itemDao().getNestedItemsStats(item.id)
-                        if (stats.totalCount > 0) {
-                            map[item.id] = stats
-                        }
+                val stats = withContext(Dispatchers.IO) { viewModel.getOrLoadCatalogStats() }
+
+                val statsMap = HashMap<String, NestedItemsStats>()
+                for (item in visibleItems) {
+                    val nested = stats.nestedStats[item.id]
+                    if (nested != null) {
+                        statsMap[item.id] = nested
                     }
-                    map
                 }
+
                 adapter.setNestedItemStats(statsMap)
                 Logger.log(
                     TAG,
                     "TIMING loadNestedItemStats: на экране=${visibleItems.size}, " +
                         "с вложениями=${statsMap.size}, took ${System.currentTimeMillis() - t0}ms"
                 )
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 Logger.log(TAG, "loadNestedItemStats error: ${e.message}")
             }
@@ -714,8 +725,6 @@ class MainActivity : AppCompatActivity() {
     }
 
     // 🆕 v24.2.9: Загрузить настройки отображения и передать в адаптер.
-    // Вызывается в onResume() — чтобы при возврате из AppSettingsActivity
-    // каталог сразу перерисовался с новыми настройками.
     private fun loadDisplaySettings() {
         val showPrice = DisplayPreferences.isShowPrice(this)
         val showCount = DisplayPreferences.isShowCount(this)
@@ -773,7 +782,7 @@ class MainActivity : AppCompatActivity() {
         viewModel.loadContents()
         handlePendingRootFolder()
         loadSystemFolderCounters()
-        loadDisplaySettings() // 🆕 v24.2.9: применить настройки отображения
+        loadDisplaySettings()
         lifecycleScope.launch {
             delay(300)
             maybeShowTodayDialog()
@@ -788,6 +797,8 @@ class MainActivity : AppCompatActivity() {
 
     override fun onDestroy() {
         super.onDestroy()
+        folderStatsJob?.cancel()
+        nestedStatsJob?.cancel()
         stopSyncAnimation()
         hideProgressJob?.cancel()
         stopRepeat()
