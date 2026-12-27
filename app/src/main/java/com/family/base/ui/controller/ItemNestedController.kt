@@ -14,9 +14,9 @@ import com.family.base.data.local.dao.NestedItemsStats
 import com.family.base.data.local.entity.FolderEntity
 import com.family.base.data.local.entity.ItemEntity
 import com.family.base.databinding.ActivityItemDetailBinding
-import com.family.base.ui.CatalogAdapter
 import com.family.base.ui.FullscreenImageActivity
 import com.family.base.ui.ItemDetailActivity
+import com.family.base.ui.adapter.CatalogAdapter
 import com.family.base.ui.viewmodel.MainViewModel
 import com.family.base.util.ImageUtils
 import com.family.base.util.Logger
