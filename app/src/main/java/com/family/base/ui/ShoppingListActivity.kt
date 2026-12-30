@@ -49,6 +49,9 @@ import java.util.Locale
  *
  * 🆕 v20.2.1: голосовой ввод в диалоге быстрого добавления покупки.
  *
+ * 🆕 v24.3.19: удаление покупки — через tombstone + outbox
+ * (как CatalogRepository.deleteItem), чтобы удаление уезжало в changelog.
+ *
  * 🆕 ЧЕКИ: кнопка «📷 Сканировать чек» в тулбаре → BarcodeScannerActivity
  * в режиме MODE_RECEIPT_QR → ReceiptPreviewActivity → добавление
  * позиций чека в «🛒 Список покупок».
@@ -552,6 +555,11 @@ class ShoppingListActivity : AppCompatActivity() {
         itemDetailLauncher.launch(intent)
     }
 
+    /**
+     * 🆕 v24.3.19: удаление покупки — мягкое (tombstone) + запись в outbox,
+     * как в CatalogRepository.deleteItem(). Физ. удаление (deleteItemById)
+     * не уезжало в changelog — другие устройства продолжали показывать покупку.
+     */
     private fun confirmDelete(item: ItemEntity) {
         AlertDialog.Builder(this)
             .setTitle("Удалить покупку?")
@@ -560,7 +568,17 @@ class ShoppingListActivity : AppCompatActivity() {
                 lifecycleScope.launch {
                     try {
                         withContext(Dispatchers.IO) {
-                            db.itemDao().deleteItemById(item.id)
+                            val now = System.currentTimeMillis()
+                            db.itemDao().markItemDeleted(item.id, now, currentUser)
+                            val updated = db.itemDao().getItemById(item.id)
+                            if (updated != null) {
+                                OutboxLogger.itemChanged(
+                                    db = db,
+                                    item = updated,
+                                    action = OutboxEntity.ACTION_UPDATE,
+                                    changedBy = currentUser
+                                )
+                            }
                         }
                         Toast.makeText(this@ShoppingListActivity, "Удалено", Toast.LENGTH_SHORT).show()
                         setResult(RESULT_OK)
