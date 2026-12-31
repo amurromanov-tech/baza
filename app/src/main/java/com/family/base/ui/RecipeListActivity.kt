@@ -491,7 +491,7 @@ class RecipeListActivity : AppCompatActivity() {
     private fun setupEmptyState() {
         binding.emptyState.setOnClickListener {
             if (source == RecipeEntity.SOURCE_AI) {
-                showAiRecipeDialog()
+                showAiMealTypeDialog()
             } else if (source == RecipeEntity.SOURCE_USER) {
                 openCreateRecipe()
             }
@@ -517,7 +517,7 @@ class RecipeListActivity : AppCompatActivity() {
             source == RecipeEntity.SOURCE_AI -> Triple(
                 "🤖",
                 "Рецептов ИИ пока нет",
-                "Нажми «+» и скажи, что хочешь приготовить — ИИ предложит рецепт."
+                "Нажми «+» и выбери тип блюда —\nИИ подберёт 10 идей из твоих продуктов."
             )
             folderName != null -> Triple(
                 "📁",
@@ -547,7 +547,7 @@ class RecipeListActivity : AppCompatActivity() {
         if (source == RecipeEntity.SOURCE_AI) {
             binding.fabAddRecipe.visibility = View.VISIBLE
             binding.fabAddRecipe.setOnClickListener {
-                showAiRecipeDialog()
+                showAiMealTypeDialog()
             }
             binding.fabAddRecipe.setOnLongClickListener { false }
         } else if (source == RecipeEntity.SOURCE_USER) {
@@ -602,6 +602,48 @@ class RecipeListActivity : AppCompatActivity() {
         editLauncher.launch(intent)
     }
 
+    /**
+     * 🆕 v24.3.20 (28.12.2026): «＋» в «Рецептах ИИ» → выбор типа блюда.
+     * Стандартные типы → AiIdeasActivity (10 идей из папки «Продукты»).
+     * «✏️ Свой запрос…» → старый свободный ввод рецепта.
+     */
+    private fun showAiMealTypeDialog() {
+        val options = arrayOf(
+            "🍳 Завтрак",
+            "🍲 Обед",
+            "🍽️ Ужин",
+            "🥗 Салат",
+            "🥪 Перекус",
+            "🥤 Напиток",
+            "🍰 Вкусное",
+            "✏️ Свой запрос…"
+        )
+        AlertDialog.Builder(this)
+            .setTitle("🤖 Что приготовить?")
+            .setItems(options) { _, which ->
+                when (which) {
+                    0 -> openAiIdeas("Завтрак")
+                    1 -> openAiIdeas("Обед")
+                    2 -> openAiIdeas("Ужин")
+                    3 -> openAiIdeas("Салат")
+                    4 -> openAiIdeas("Перекус")
+                    5 -> openAiIdeas("Напиток")
+                    6 -> openAiIdeas("Вкусное")
+                    7 -> showAiRecipeDialog()
+                }
+            }
+            .setNegativeButton("Отмена", null)
+            .show()
+    }
+
+    private fun openAiIdeas(meal: String) {
+        Logger.log(TAG, "openAiIdeas: meal='$meal'")
+        editLauncher.launch(AiIdeasActivity.newIntent(this, meal))
+    }
+
+    /**
+     * Свободный ввод запроса (пункт «✏️ Свой запрос…»).
+     */
     private fun showAiRecipeDialog() {
         val layout = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -945,7 +987,6 @@ class RecipeListActivity : AppCompatActivity() {
             folderRecipeCounts = counts
             rebuildList()
         }
-        // 🆕 v23.4.9 (02.12.2026): счётчики кухни по папкам
         viewModel.folderCuisineCounts.observe(this) { counts ->
             Logger.log(TAG, "folderCuisineCounts observer: ${counts?.size ?: "null"}")
             folderCuisineCounts = counts
@@ -998,7 +1039,6 @@ class RecipeListActivity : AppCompatActivity() {
         viewModel.selectedCountry.observe(this) { country ->
             Logger.log(TAG, "selectedCountry observer: '$country'")
             updateCountryFilterChip(country)
-            // 🆕 v23.4.9 (02.12.2026): обновить emptyState под фильтр
             updateEmptyStateText(viewModel.currentFolderName.value)
         }
     }
@@ -1016,7 +1056,6 @@ class RecipeListActivity : AppCompatActivity() {
                 RecipeCatalogAdapter.RecipeCatalogItem.Folder(
                     folder = folder,
                     recipesCount = folderRecipeCounts[folder.id] ?: 0,
-                    // 🆕 v23.4.9 (02.12.2026): счётчик кухни и подпись страны
                     cuisineFilteredCount = filteredCount,
                     countryLabel = if (filteredCount != null) selectedCountry else null
                 )
