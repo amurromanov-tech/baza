@@ -10,6 +10,7 @@ import com.family.base.data.local.AppDatabase
 import com.family.base.data.local.dao.CountryCountRow
 import com.family.base.data.local.entity.RecipeEntity
 import com.family.base.data.local.entity.RecipeFolderEntity
+import com.family.base.data.repository.AiDishIdea
 import com.family.base.data.repository.RecipesRepository
 import com.family.base.ui.adapter.RecipeAdapter
 import com.family.base.util.ImageUtils
@@ -48,8 +49,6 @@ class RecipeViewModel(application: Application) : AndroidViewModel(application) 
     private var sortType: RecipeSortType = RecipeSortType.NEWEST
 
     // 🆕 v23.4.9 (27.11.2026): флаг — пользователь уже явно выбрал сортировку.
-    // Пока false, кнопка btnSort показывает "🔽 Сортировка",
-    // после явного выбора в PopupMenu — displayName выбранного типа.
     private var isSortExplicitlySelected: Boolean = false
 
     // 🆕 v23.4.9: фильтр по стране кухни (null = не выбран, показываем все)
@@ -67,8 +66,6 @@ class RecipeViewModel(application: Application) : AndroidViewModel(application) 
     /**
      * 🆕 v23.4.9 (02.12.2026): счётчики рецептов выбранной кухни по папкам.
      * null — фильтр по стране не активен.
-     * Не-null — map "id папки → количество рецептов этой кухни в папке + вложенных".
-     * Используется для «📁 N рецептов · 🌍 <страна>» на папках.
      */
     private val _folderCuisineCounts = MutableLiveData<Map<String, Int>?>(null)
     val folderCuisineCounts: LiveData<Map<String, Int>?> = _folderCuisineCounts
@@ -116,6 +113,10 @@ class RecipeViewModel(application: Application) : AndroidViewModel(application) 
     private val _generatedAiRecipe = MutableLiveData<String?>(null)
     val generatedAiRecipe: LiveData<String?> = _generatedAiRecipe
 
+    // 🆕 v24.3.20 (28.12.2026): идеи блюд (mode=ideas воркера)
+    private val _aiIdeas = MutableLiveData<List<AiDishIdea>?>(null)
+    val aiIdeas: LiveData<List<AiDishIdea>?> = _aiIdeas
+
     private val folderStack = ArrayDeque<String>()
 
     val currentUserName: String
@@ -153,9 +154,6 @@ class RecipeViewModel(application: Application) : AndroidViewModel(application) 
                 val sort = sortType
 
                 // 1. Папки уровня.
-                // 🆕 v23.4.9 (02.12.2026): грузим папки ВСЕГДА, когда есть folderMode
-                // и нет поиска. Фильтр по стране больше НЕ скрывает папки целиком —
-                // вместо этого считаем счётчики по кухне и прячем только пустые.
                 val rawFolders: List<RecipeFolderEntity> =
                     if (folderMode && !hasQuery) {
                         recipesRepository.getFolders(folderId, false)
@@ -185,7 +183,6 @@ class RecipeViewModel(application: Application) : AndroidViewModel(application) 
                             emptyMap()
                         }
                         cuisineCounts = byCuisine
-                        // Скрываем папки, где этой кухни нет (ни в ней, ни во вложенных).
                         foldersList = rawFolders.filter { (byCuisine[it.id] ?: 0) > 0 }
                     } else {
                         cuisineCounts = null
@@ -197,10 +194,7 @@ class RecipeViewModel(application: Application) : AndroidViewModel(application) 
                     foldersList = emptyList()
                 }
 
-                // 3. Рецепты уровня — 🆕 v23.4.9 (28.11.2026): ГЛОБАЛЬНЫЙ ПОИСК.
-                // При hasQuery для source == user ищем по ВСЕМ «Моим рецептам»
-                // (все папки на любой глубине), независимо от того, где открыт поиск.
-                // Для source == ai папок нет — searchRecipes / searchRecipesByCountry.
+                // 3. Рецепты уровня — глобальный поиск для source == user.
                 val recipesList: List<RecipeEntity> = when {
                     isAi -> {
                         when {
@@ -215,7 +209,6 @@ class RecipeViewModel(application: Application) : AndroidViewModel(application) 
                         }
                     }
                     hasQuery -> {
-                        // 🆕 Глобальный поиск по «Моим рецептам»
                         when {
                             country != null ->
                                 recipesRepository.searchAllUserRecipesByCountry(searchQuery, country)
@@ -232,7 +225,6 @@ class RecipeViewModel(application: Application) : AndroidViewModel(application) 
                         }
                     }
                     else -> {
-                        // Корень «Моих рецептов»
                         when {
                             country != null ->
                                 recipesRepository.getRootRecipesByCountry(source, country, sort.key)
@@ -242,8 +234,6 @@ class RecipeViewModel(application: Application) : AndroidViewModel(application) 
                     }
                 }
 
-                // 🆕 v23.4.9: вторичная сортировка по алфавиту только если
-                // основной sortType != ALPHABETICAL и есть поиск.
                 val sortedRecipes: List<RecipeEntity> =
                     if (hasQuery && sort != RecipeSortType.ALPHABETICAL) {
                         recipesList.sortedBy { it.title.lowercase() }
@@ -258,8 +248,7 @@ class RecipeViewModel(application: Application) : AndroidViewModel(application) 
                     emptyMap()
                 }
 
-                // 4. Подстановка локального файла превью.
-                // 🆕 v23.4.9 (30.11.2026): приоритет фото.
+                // 4. Подстановка локального файла превью (фото → видео).
                 val appContext = getApplication<Application>()
                 val listItems: List<RecipeAdapter.RecipeListItem> = sortedRecipes.map { recipe ->
                     val photoFile: File? = loadPreviewFile(appContext, recipe.id)
@@ -387,10 +376,6 @@ class RecipeViewModel(application: Application) : AndroidViewModel(application) 
         loadContent()
     }
 
-    /**
-     * 🆕 v23.4.9 (02.12.2026): фильтр по стране НЕ сбрасывается при навигации
-     * по папкам. Пользователь гуляет по папкам и видит только рецепты выбранной кухни.
-     */
     fun openFolder(folderId: String) {
         if (!isFolderModeAvailable()) {
             Logger.log(TAG, "openFolder: folder mode unavailable for source=$source")
@@ -400,7 +385,6 @@ class RecipeViewModel(application: Application) : AndroidViewModel(application) 
         currentFolderId?.let { folderStack.addLast(it) }
         currentFolderId = folderId
         searchQuery = ""
-        // currentCountryFilter НЕ сбрасываем — фильтр сохраняется при навигации.
         Logger.log(
             TAG,
             "openFolder: $folderId (stack size=${folderStack.size}, country=$currentCountryFilter)"
@@ -413,7 +397,6 @@ class RecipeViewModel(application: Application) : AndroidViewModel(application) 
         currentFolderId = null
         folderStack.clear()
         searchQuery = ""
-        // currentCountryFilter НЕ сбрасываем.
         Logger.log(TAG, "goToRoot (country=$currentCountryFilter)")
         loadContent()
     }
@@ -428,7 +411,6 @@ class RecipeViewModel(application: Application) : AndroidViewModel(application) 
                 Logger.log(TAG, "goBack: to root")
             }
             searchQuery = ""
-            // currentCountryFilter НЕ сбрасываем.
             loadContent()
             true
         } else {
@@ -489,12 +471,6 @@ class RecipeViewModel(application: Application) : AndroidViewModel(application) 
     // 🆕 v23.4.9: ФИЛЬТР ПО СТРАНЕ КУХНИ
     // ============================================================
 
-    /**
-     * 🆕 v23.4.9 (01.12.2026): список стран для BottomSheet «По странам».
-     * Для source == user — ВСЕГДА глобальный список по всем «Моим рецептам»
-     * (все папки на любой глубине), чтобы фильтр работал из любого места.
-     * Для source == ai — как раньше.
-     */
     fun loadCountries() {
         viewModelScope.launch {
             try {
@@ -800,8 +776,92 @@ class RecipeViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
+    // ============================================================
+    // 🆕 v24.3.20 (28.12.2026): ИДЕИ БЛЮД (режим ideas воркера)
+    // ============================================================
+
+    /**
+     * Просит у ИИ 10 идей блюд заданного типа из имеющихся продуктов.
+     *
+     * @param meal «Завтрак» / «Обед» / «Ужин» / «Салат» / «Перекус» / «Напиток» / «Что-то вкусное»
+     * @param products строки продуктов (название, количество, срок) из папки «Продукты»
+     * @param wish необязательное пожелание пользователя
+     * @param onResult (список идей или null, текст ошибки или null)
+     */
+    fun generateAiIdeas(
+        meal: String,
+        products: List<String>,
+        wish: String?,
+        onResult: (List<AiDishIdea>?, String?) -> Unit
+    ) {
+        _aiError.value = null
+        _aiIdeas.value = null
+        _isAiGenerating.value = true
+        viewModelScope.launch {
+            try {
+                Logger.log(
+                    TAG,
+                    "generateAiIdeas: start, meal='$meal', продуктов=${products.size}, wish='${wish ?: ""}'"
+                )
+                val ideas = recipesRepository.generateAiIdeas(meal, products, wish)
+                if (ideas == null) {
+                    val errorMsg = "Не удалось получить идеи блюд. Проверьте интернет и попробуйте снова."
+                    Logger.log(TAG, "generateAiIdeas: null response")
+                    _aiError.value = errorMsg
+                    onResult(null, errorMsg)
+                } else {
+                    Logger.log(TAG, "generateAiIdeas: OK, идей=${ideas.size}")
+                    _aiIdeas.value = ideas
+                    onResult(ideas, null)
+                }
+            } catch (e: Exception) {
+                val errorMsg = "Ошибка генерации идей: ${e.message ?: "неизвестная ошибка"}"
+                Logger.log(TAG, "generateAiIdeas ERROR: ${e.message}", e)
+                _aiError.value = errorMsg
+                onResult(null, errorMsg)
+            } finally {
+                _isAiGenerating.value = false
+            }
+        }
+    }
+
+    /**
+     * 🆕 v24.3.20: сгенерировать полный рецепт для выбранного блюда из списка идей.
+     * В промпт подставляются: название блюда, страна кухни, продукты дома
+     * и список «докупить».
+     */
+    fun generateAiRecipeForDish(
+        dish: AiDishIdea,
+        products: List<String>,
+        onResult: (String?) -> Unit
+    ) {
+        val prompt = buildString {
+            append("Приготовь блюдо: «").append(dish.title).append("». ")
+            if (dish.country.isNotBlank()) {
+                append("Кухня: ").append(dish.country).append(". ")
+            }
+            if (products.isNotEmpty()) {
+                append("Продукты, которые есть дома: ")
+                append(products.joinToString(", "))
+                append(". ")
+            }
+            if (dish.missing.isNotEmpty()) {
+                append("Дополнительно нужно докупить: ")
+                append(dish.missing.joinToString(", "))
+                append(". ")
+            }
+            if (dish.description.isNotBlank()) {
+                append("Описание блюда: ").append(dish.description).append(". ")
+            }
+            append("Дай полный рецепт этого блюда.")
+        }
+        Logger.log(TAG, "generateAiRecipeForDish: '${dish.title}' (${dish.country})")
+        generateAiRecipe(prompt, onResult)
+    }
+
     fun clearAiState() {
         _generatedAiRecipe.value = null
         _aiError.value = null
+        _aiIdeas.value = null
     }
 }
