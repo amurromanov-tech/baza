@@ -35,52 +35,20 @@ import kotlinx.coroutines.withContext
 
 /**
  * 🆕 v21.1.0 (Шаг 1.4a + 1.5-2): создание / редактирование рецепта.
- * 🆕 Шаг 1.7-4: ПАПКА ПРИ СОЗДАНИИ.
- * При создании рецепта из открытой папки RecipeListActivity передаёт
- * EXTRA_FOLDER_ID — новый рецепт сразу попадает в эту папку.
- * Для «Рецептов ИИ» (source = "ai") EXTRA_FOLDER_ID игнорируется
- * (у ИИ папок нет).
- * Блок «Папка» в этом экране НЕ показываем (решение пользователя:
- * перемещение — через долгий клик в RecipeListActivity, Шаг 1.7-4).
+ * Шаг 1.7-4: ПАПКА ПРИ СОЗДАНИИ (EXTRA_FOLDER_ID, для source="ai" игнорируется).
+ * Шаг 2: AI-ГЕНЕРАЦИЯ (EXTRA_AI_RECIPE_TEXT → поле описания).
+ * v23.4.9: обязательное поле «Страна кухни» (BottomSheet).
+ * v23.4.9 (27.11.2026): голосовой ввод в «Название» и «Описание».
  *
- * 🆕 Шаг 2: AI-ГЕНЕРАЦИЯ.
- * При создании рецепта из «🤖 Рецепты ИИ» RecipeListActivity передаёт
- * EXTRA_AI_RECIPE_TEXT — сгенерированный ИИ текст рецепта.
- * Он автоматически заполняет поле описания. Пользователь может
- * отредактировать текст и ввести название перед сохранением.
- *
- * 🆕 v23.4.9: СТРАНА КУХНИ.
- * Добавлено обязательное поле "Страна кухни". При клике на поле
- * открывается BottomSheet со списком популярных кухонь мира.
- * Пользователь может выбрать предопределённую страну или ввести свою.
- * При сохранении проверяется, что страна не пустая.
- *
- * 🆕 v23.4.9 (27.11.2026): ГОЛОСОВОЙ ВВОД.
- * В поля «Название» и «Описание» добавлена иконка 🎤 (endIcon у TextInputLayout).
- * Используется тот же механизм, что и в «Домашних делах»:
- * VoiceInputHelper + ActivityResultContracts.StartActivityForResult.
- * Текст вставляется в позицию курсора, не заменяя существующий.
+ * 🆕 v24.3.20 (28.12.2026): ИДЕИ БЛЮД ОТ ИИ.
+ * AiIdeasActivity передаёт EXTRA_AI_TITLE (название блюда от ИИ)
+ * и EXTRA_AI_COUNTRY (страна кухни от ИИ) — оба поля предзаполняются
+ * автоматически, пользователь может их поправить перед сохранением.
  *
  * Режимы:
- * - Создание: extra EXTRA_RECIPE_ID НЕ передан.
- *   extra EXTRA_SOURCE обязателен: "ai" или "user".
- *   для source="ai" опционально EXTRA_AI_RECIPE_TEXT.
- * - Редактирование: extra EXTRA_RECIPE_ID передан.
- *   extra EXTRA_SOURCE игнорируется — берётся из рецепта.
- *
- * Поля:
- * - Название: обязательно, обрезается trim(), не может быть пустым.
- * - Страна кухни: обязательно, выбирается из списка.
- * - Описание: необязательно, многострочное. Пустая строка → null.
- *
- * МЕДИА (🆕 Шаг 1.5-2):
- * В режиме РЕДАКТИРОВАНИЯ показываем блок «Фото и видео»:
- * горизонтальный список уже добавленных файлов + кнопки
- * «📷 Добавить фото» / «🎬 Добавить видео».
- * В режиме СОЗДАНИЯ медиа-блок скрыт с подсказкой
- * «Сначала сохраните рецепт…».
- *
- * ВСЁ РАБОТАЕТ ОФЛАЙН: файлы пишутся в filesDir/recipe_media/<recipeId>/.
+ * - Создание: extra EXTRA_RECIPE_ID НЕ передан. EXTRA_SOURCE обязателен.
+ *   для source="ai" опционально EXTRA_AI_RECIPE_TEXT / EXTRA_AI_TITLE / EXTRA_AI_COUNTRY.
+ * - Редактирование: extra EXTRA_RECIPE_ID передан, EXTRA_SOURCE игнорируется.
  */
 class RecipeEditActivity : AppCompatActivity() {
 
@@ -91,17 +59,23 @@ class RecipeEditActivity : AppCompatActivity() {
 
         /**
          * 🆕 Шаг 1.7-4: id папки, в которую нужно положить новый рецепт.
-         * Передаётся из RecipeListActivity, если создание идёт из открытой папки.
-         * Для source = "ai" игнорируется.
          */
         const val EXTRA_FOLDER_ID = "recipe_folder_id"
 
         /**
          * 🆕 Шаг 2: текст рецепта, сгенерированный ИИ.
-         * Передаётся из RecipeListActivity при создании рецепта в «🤖 Рецепты ИИ».
-         * Автоматически заполняет поле описания.
          */
         const val EXTRA_AI_RECIPE_TEXT = "ai_recipe_text"
+
+        /**
+         * 🆕 v24.3.20: название блюда от ИИ (из списка идей).
+         */
+        const val EXTRA_AI_TITLE = "ai_title"
+
+        /**
+         * 🆕 v24.3.20: страна кухни от ИИ (из списка идей).
+         */
+        const val EXTRA_AI_COUNTRY = "ai_country"
 
         /**
          * 🆕 v23.4.9: Список популярных стран кухни для BottomSheet.
@@ -149,22 +123,19 @@ class RecipeEditActivity : AppCompatActivity() {
     /** source рецепта: "ai" или "user". Для создания обязателен. */
     private var source: String = RecipeEntity.SOURCE_USER
 
-    /**
-     * 🆕 Шаг 1.7-4: папка, в которую нужно положить новый рецепт.
-     * null — корень «Моих рецептов». Для source = "ai" игнорируется.
-     */
+    /** Папка нового рецепта. null — корень «Моих рецептов». */
     private var targetFolderId: String? = null
 
-    /**
-     * 🆕 Шаг 2: текст рецепта от ИИ.
-     * Если не null — заполнит поле описания при создании.
-     */
+    /** Текст рецепта от ИИ (заполняет описание). */
     private var aiRecipeText: String? = null
 
-    /**
-     * 🆕 v23.4.9: выбранная страна кухни.
-     * Пустая строка — не выбрана (валидация не пройдёт).
-     */
+    /** 🆕 v24.3.20: название блюда от ИИ (заполняет поле «Название»). */
+    private var aiTitle: String? = null
+
+    /** 🆕 v24.3.20: страна кухни от ИИ (заполняет поле «Страна кухни»). */
+    private var aiCountry: String? = null
+
+    /** Выбранная страна кухни. Пустая строка — не выбрана. */
     private var selectedCountry: String = ""
 
     /** Текущий пользователь (для createdBy / audit). */
@@ -240,12 +211,10 @@ class RecipeEditActivity : AppCompatActivity() {
 
         editingRecipeId = intent.getStringExtra(EXTRA_RECIPE_ID)
         val extraSource = intent.getStringExtra(EXTRA_SOURCE)
-
-        // 🆕 Шаг 1.7-4: папка для нового рецепта (только для "user").
         val extraFolderId = intent.getStringExtra(EXTRA_FOLDER_ID)
-
-        // 🆕 Шаг 2: текст рецепта от ИИ (только для "ai").
         aiRecipeText = intent.getStringExtra(EXTRA_AI_RECIPE_TEXT)
+        aiTitle = intent.getStringExtra(EXTRA_AI_TITLE)?.trim()?.takeIf { it.isNotEmpty() }
+        aiCountry = intent.getStringExtra(EXTRA_AI_COUNTRY)?.trim()?.takeIf { it.isNotEmpty() }
 
         if (editingRecipeId == null) {
             if (extraSource != RecipeEntity.SOURCE_AI && extraSource != RecipeEntity.SOURCE_USER) {
@@ -255,17 +224,18 @@ class RecipeEditActivity : AppCompatActivity() {
                 return
             }
             source = extraSource!!
-            // Папка имеет смысл только для «Моих рецептов». Для ИИ — null.
             targetFolderId = if (source == RecipeEntity.SOURCE_USER) extraFolderId else null
             Logger.log(
                 TAG,
-                "onCreate: CREATE mode, source=$source, targetFolderId=$targetFolderId, aiRecipeText=${aiRecipeText?.length ?: 0} chars"
+                "onCreate: CREATE mode, source=$source, targetFolderId=$targetFolderId, " +
+                    "aiRecipeText=${aiRecipeText?.length ?: 0} chars, aiTitle='${aiTitle ?: ""}', aiCountry='${aiCountry ?: ""}'"
             )
         } else {
             Logger.log(TAG, "onCreate: EDIT mode, recipeId=$editingRecipeId")
-            // В режиме редактирования папку не меняем — она уже есть у рецепта.
             targetFolderId = null
-            aiRecipeText = null // при редактировании AI-текст не используется
+            aiRecipeText = null
+            aiTitle = null
+            aiCountry = null
         }
 
         setupToolbar()
@@ -277,11 +247,26 @@ class RecipeEditActivity : AppCompatActivity() {
         if (editingRecipeId != null) {
             loadRecipeForEdit(editingRecipeId!!)
             loadMediaForEdit(editingRecipeId!!)
-        } else if (aiRecipeText != null && source == RecipeEntity.SOURCE_AI) {
-            // 🆕 Шаг 2: предзаполнение описания текстом от ИИ
-            binding.etDescription.setText(aiRecipeText)
-            binding.etDescription.setSelection(aiRecipeText!!.length)
-            Logger.log(TAG, "onCreate: pre-filled description with AI text (${aiRecipeText!!.length} chars)")
+        } else if (source == RecipeEntity.SOURCE_AI) {
+            // 🆕 v24.3.20: предзаполнение из идеи блюда (название, кухня, описание)
+            var prefilled = 0
+            aiTitle?.let { t ->
+                binding.etTitle.setText(t)
+                binding.etTitle.setSelection(t.length)
+                prefilled++
+            }
+            aiCountry?.let { c ->
+                selectedCountry = c
+                binding.etCountry.setText(c)
+                binding.tilCountry.error = null
+                prefilled++
+            }
+            aiRecipeText?.let { text ->
+                binding.etDescription.setText(text)
+                binding.etDescription.setSelection(text.length)
+                prefilled++
+            }
+            Logger.log(TAG, "onCreate: pre-filled $prefilled AI field(s) from dish idea")
         }
     }
 
@@ -547,10 +532,8 @@ class RecipeEditActivity : AppCompatActivity() {
                 return@launch
             }
             source = recipe.source
-            // 🆕 Шаг 1.7-4: запоминаем текущую папку рецепта (для информации в логах).
             targetFolderId = recipe.folderId
 
-            // 🆕 v23.4.9: загружаем страну кухни
             selectedCountry = recipe.cuisineCountry
             if (selectedCountry.isNotEmpty()) {
                 binding.etCountry.setText(selectedCountry)
@@ -797,13 +780,6 @@ class RecipeEditActivity : AppCompatActivity() {
             try {
                 val recipeId = editingRecipeId
                 if (recipeId == null) {
-                    // ============================================================
-                    // 🆕 Шаг 1.7-4: создание с папкой.
-                    // targetFolderId уже выставлен в onCreate:
-                    //  - для "user" — из EXTRA_FOLDER_ID (или null = корень);
-                    //  - для "ai"   — всегда null (папок у ИИ нет).
-                    // 🆕 v23.4.9: передаём cuisineCountry.
-                    // ============================================================
                     val created = withContext(Dispatchers.IO) {
                         repository.createRecipe(
                             title = title,
@@ -830,7 +806,6 @@ class RecipeEditActivity : AppCompatActivity() {
                     )
                     reopenInEditMode(created.id)
                 } else {
-                    // 🆕 v23.4.9: обновление рецепта + страны кухни
                     val ok = withContext(Dispatchers.IO) {
                         val okRecipe = repository.updateRecipe(
                             recipeId = recipeId,
