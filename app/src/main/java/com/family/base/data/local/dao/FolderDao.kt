@@ -72,11 +72,23 @@ interface FolderDao {
 
     /**
      * 🆕 v24.3.19 (27.12.2026): лёгкая проекция для расчёта статистики
-     * (CatalogStatsCalculator). Только id и связи — для построения дерева
-     * в памяти. Читается один раз на загрузку списка.
+     * (CatalogStatsCalculator).
      */
     @Query("SELECT id, parentId, parentItemId FROM folders WHERE isDeleted = 0")
     suspend fun getFoldersForStats(): List<StatsFolder>
+
+    /**
+     * 🆕 v24.3.20 (28.12.2026): поиск живых папок по имени (подстрока,
+     * без учёта регистра). Нужен, чтобы найти папку «Продукты»
+     * для AI-идей блюд.
+     */
+    @Query("""
+        SELECT * FROM folders
+        WHERE isDeleted = 0
+          AND name LIKE '%' || :query || '%' COLLATE NOCASE
+        ORDER BY name ASC
+    """)
+    suspend fun findLiveFoldersByNameLike(query: String): List<FolderEntity>
 
     // ============================================================
     // СИНХРОНИЗАЦИЯ
