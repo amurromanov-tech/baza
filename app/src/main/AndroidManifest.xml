@@ -316,6 +316,16 @@
             android:windowSoftInputMode="adjustResize"
             tools:ignore="DiscouragedApi,LockedOrientationActivity" />
 
+        <!-- 🆕 v24.3.20 (28.12.2026): ИДЕИ БЛЮД ОТ ИИ.
+        Открывается из «🤖 Рецепты ИИ» по «＋» после выбора типа блюда.
+        Список из 10 идей из папки «Продукты», тап → рецепт. -->
+        <activity
+            android:name=".ui.AiIdeasActivity"
+            android:exported="false"
+            android:screenOrientation="portrait"
+            android:windowSoftInputMode="adjustResize"
+            tools:ignore="DiscouragedApi,LockedOrientationActivity" />
+
         <activity
             android:name=".ui.RecipeEditActivity"
             android:exported="false"
