@@ -21,6 +21,7 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.TlsVersion
+import org.json.JSONArray
 import org.json.JSONObject
 import java.util.UUID
 import java.util.concurrent.TimeUnit
@@ -34,32 +35,18 @@ import javax.net.ssl.SSLHandshakeException
  * для устранения SSLHandshakeException при обращении к Cloudflare Worker.
  *
  * 🆕 v23.4.9 (миграция 23→24): КУХНЯ МИРА + РЕЙТИНГ.
- * Добавлены методы:
- *   - incrementLikes / incrementDislikes / incrementCookedCount
- *   - decrementLikes / decrementDislikes / decrementCookedCount (отмена долгого нажатия)
- *   - updateCuisineCountry
- *   - getRecipesBySource* (новые сортировки: по лайкам/дизлайкам/популярности)
- *   - getRecipesByCountry* (фильтр по стране + все сортировки)
- *   - getDistinctCountriesWithCount* (для BottomSheet «По странам»)
- *   - createRecipe теперь принимает cuisineCountry (обязательное поле)
- *
+ * ...
  * 🆕 v23.4.9 (28.11.2026): ГЛОБАЛЬНЫЙ ПОИСК ПО «МОИМ РЕЦЕПТАМ».
- * Удалены обёртки searchInFolder / searchInFolderByCountry /
- * searchRootRecipes / searchRootRecipesByCountry — поиск теперь всегда
- * глобальный (по всем папкам на любой глубине).
- * Добавлены:
- *   - searchAllUserRecipes(query)
- *   - searchAllUserRecipesByCountry(query, country)
- *
+ * ...
  * 🆕 v23.4.9 (01.12.2026): ГЛОБАЛЬНЫЙ СПИСОК СТРАН.
- * Добавлена обёртка getAllUserDistinctCountriesWithCount() — список стран
- * для BottomSheet «По странам» по ВСЕМ «Моим рецептам» (все папки),
- * чтобы фильтр работал из любого места.
- *
+ * ...
  * 🆕 v23.4.9 (02.12.2026): СЧЁТЧИКИ РЕЦЕПТОВ КУХНИ ПО ПАПКАМ.
- * Добавлена обёртка getRecipeFolderStatsDeepByCountry(folderIds, country) —
- * для показа «📁 N рецептов · 🌍 <страна>» на папках при активном фильтре
- * по стране и для скрытия папок, где этой кухни нет.
+ * ...
+ * 🆕 v24.3.20 (28.12.2026): AI-ИДЕИ БЛЮД.
+ * Добавлены AiDishIdea и generateAiIdeas(meal, products, wish) —
+ * запрос в воркер с mode="ideas" (10 блюд: title/description/missing/country).
+ * Отдельный клиент buildAiIdeasClient() с readTimeout 120 с — модель
+ * «размышляет», обычных 30 с не всегда хватает.
  */
 class RecipesRepository(
     private val db: AppDatabase,
@@ -543,8 +530,6 @@ class RecipesRepository(
     /**
      * 🆕 v23.4.9 (01.12.2026): глобальный список стран по ВСЕМ «Моим рецептам»
      * (source = 'user', все папки на любой глубине).
-     * Используется для BottomSheet «По странам» — чтобы фильтр работал
-     * из любого места: из папки, из подпапки, из корня.
      */
     suspend fun getAllUserDistinctCountriesWithCount(): List<CountryCountRow> =
         withContext(Dispatchers.IO) {
@@ -806,11 +791,6 @@ class RecipesRepository(
 
     /**
      * 🆕 v23.4.9 (02.12.2026): счётчики рецептов выбранной кухни по папкам.
-     * Для каждой папки из folderIds считает количество рецептов этой кухни
-     * в самой папке и во всех вложенных подпапках.
-     * Используется при активном фильтре по стране:
-     *   - «📁 N рецептов · 🌍 <страна>» на папке;
-     *   - скрытие папок, где этой кухни нет.
      */
     suspend fun getRecipeFolderStatsDeepByCountry(
         folderIds: List<String>,
@@ -1083,6 +1063,22 @@ class RecipesRepository(
             .build()
     }
 
+    /**
+     * 🆕 v24.3.20: клиент для режима ideas — модель «размышляет»,
+     * поэтому readTimeout увеличен до 120 секунд.
+     */
+    private fun buildAiIdeasClient(): OkHttpClient {
+        val connectionSpec = ConnectionSpec.Builder(ConnectionSpec.MODERN_TLS)
+            .tlsVersions(TlsVersion.TLS_1_2, TlsVersion.TLS_1_3)
+            .build()
+        return OkHttpClient.Builder()
+            .connectionSpecs(listOf(connectionSpec))
+            .connectTimeout(15, TimeUnit.SECONDS)
+            .readTimeout(120, TimeUnit.SECONDS)
+            .writeTimeout(15, TimeUnit.SECONDS)
+            .build()
+    }
+
     suspend fun generateAiRecipe(prompt: String): String? = withContext(Dispatchers.IO) {
         val client = buildAiClient()
         val jsonBody = JSONObject().apply {
@@ -1127,4 +1123,124 @@ class RecipesRepository(
         Logger.log(TAG, "generateAiRecipe: all attempts failed. Last error: ${lastException?.message}")
         return@withContext null
     }
+
+    /**
+     * 🆕 v24.3.20 (28.12.2026): IDEI BLUD dlya «Chto prigotovit?».
+     *
+     * Запрос в воркер: { mode:"ideas", meal, products:[...], wish? }
+     * Ответ: { success:true, dishes:[ {title, description, missing:[...], country} ] }
+     *
+     * @param meal тип блюда (Завтрак / Обед / Ужин / Салат / Перекус / Напиток / ...)
+     * @param products список строк «Название, кол-во, срок» из папки «Продукты»
+     * @param wish необязательное пожелание пользователя
+     * @return список блюд или null при ошибке
+     */
+    suspend fun generateAiIdeas(
+        meal: String,
+        products: List<String>,
+        wish: String? = null
+    ): List<AiDishIdea>? = withContext(Dispatchers.IO) {
+        val cleanMeal = meal.trim()
+        if (cleanMeal.isEmpty()) {
+            Logger.log(TAG, "generateAiIdeas: empty meal")
+            return@withContext null
+        }
+
+        val client = buildAiIdeasClient()
+        val productsArray = JSONArray()
+        products.forEach { productsArray.put(it) }
+
+        val jsonBody = JSONObject().apply {
+            put("mode", "ideas")
+            put("meal", cleanMeal)
+            put("products", productsArray)
+            if (!wish.isNullOrBlank()) put("wish", wish.trim())
+        }.toString()
+
+        val requestBody = jsonBody.toRequestBody("application/json; charset=utf-8".toMediaType())
+        val request = Request.Builder()
+            .url(AI_RECIPE_PROXY_URL)
+            .post(requestBody)
+            .build()
+
+        var lastException: Exception? = null
+        for (attempt in 1..2) {
+            try {
+                val response = client.newCall(request).execute()
+                val responseBody = response.body?.string().orEmpty()
+                if (!response.isSuccessful) {
+                    Logger.log(TAG, "generateAiIdeas: HTTP ${response.code}, body=${responseBody.take(300)}")
+                    return@withContext null
+                }
+                val json = JSONObject(responseBody)
+                if (!json.optBoolean("success", false)) {
+                    val error = json.optString("error", "Unknown error")
+                    Logger.log(TAG, "generateAiIdeas: API error: $error")
+                    return@withContext null
+                }
+
+                val dishesArray = json.optJSONArray("dishes")
+                if (dishesArray == null) {
+                    Logger.log(TAG, "generateAiIdeas: нет массива dishes")
+                    return@withContext null
+                }
+
+                val result = ArrayList<AiDishIdea>()
+                for (i in 0 until dishesArray.length()) {
+                    val obj = dishesArray.optJSONObject(i) ?: continue
+                    val title = obj.optString("title", "").trim()
+                    if (title.isEmpty()) continue
+
+                    val missing = ArrayList<String>()
+                    val missingArray = obj.optJSONArray("missing")
+                    if (missingArray != null) {
+                        for (j in 0 until missingArray.length()) {
+                            val m = missingArray.optString(j, "").trim()
+                            if (m.isNotEmpty()) missing.add(m)
+                        }
+                    }
+
+                    result.add(
+                        AiDishIdea(
+                            title = title,
+                            description = obj.optString("description", "").trim(),
+                            missing = missing,
+                            country = obj.optString("country", "").trim()
+                        )
+                    )
+                }
+
+                Logger.log(
+                    TAG,
+                    "generateAiIdeas: OK meal='$cleanMeal', блюд=${result.size}, " +
+                        "продуктов передано=${products.size}"
+                )
+                return@withContext result
+            } catch (e: SSLHandshakeException) {
+                lastException = e
+                Logger.log(TAG, "generateAiIdeas: SSLHandshakeException on attempt $attempt: ${e.message}")
+                if (attempt == 1) delay(500)
+            } catch (e: Exception) {
+                Logger.log(TAG, "generateAiIdeas ERROR: ${e.message}", e)
+                return@withContext null
+            }
+        }
+        Logger.log(TAG, "generateAiIdeas: all attempts failed. Last error: ${lastException?.message}")
+        return@withContext null
+    }
 }
+
+/**
+ * 🆕 v24.3.20 (28.12.2026): идея блюда от ИИ (режим ideas воркера).
+ *
+ * @property title название блюда
+ * @property description 1–2 предложения о блюде
+ * @property missing что докупить (обычно 1–2 продукта, может быть пусто)
+ * @property country страна/кухня блюда (подставляется в рецепт)
+ */
+data class AiDishIdea(
+    val title: String,
+    val description: String,
+    val missing: List<String>,
+    val country: String
+)
