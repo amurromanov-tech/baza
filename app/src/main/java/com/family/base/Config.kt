@@ -119,6 +119,25 @@ enum class AppUser(
         /** Все именованные пользователи (которым можно задать PIN). */
         fun users(): List<AppUser> = listOf(ALEXEY, RIMA, DIMA)
 
+        /**
+         * 🆕 v24.2.9 (13.12.2026): личные папки/файлы в «📁 Файловом менеджере».
+         * Видны только Алексею; остальным — скрыты из списка.
+         */
+        val privateItemNames: List<String> = listOf("PAPA")
+
+        /**
+         * 🆕 v24.2.9: можно ли показывать элемент с таким именем
+         * пользователю viewerName. Если имя личное (privateItemNames) —
+         * видит только Алексей; всё остальное видно всем.
+         */
+        fun canSeePrivateItem(itemName: String?, viewerName: String?): Boolean {
+            val name = itemName?.trim().orEmpty()
+            if (name.isEmpty()) return true
+            val isPrivate = privateItemNames.any { it.equals(name, ignoreCase = true) }
+            if (!isPrivate) return true
+            return byName(viewerName) == ALEXEY
+        }
+
         /** Найти пользователя по имени. */
         fun byName(name: String?): AppUser? {
             if (name == null) return null
