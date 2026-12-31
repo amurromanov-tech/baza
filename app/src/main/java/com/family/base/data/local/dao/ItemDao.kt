@@ -757,6 +757,33 @@ interface ItemDao {
     suspend fun getItemIdsWithChildren(): List<String>
 
     // ============================================================
+    // 🆕 v24.3.20 (28.12.2026): ПРОДУКТЫ ДЛЯ AI-ИДЕЙ БЛЮД
+    // ============================================================
+
+    /**
+     * Все активные предметы папки + всех её подпапок (на любую глубину).
+     * Используется для AI-идей блюд: берём папку «Продукты» и получаем всё,
+     * что в ней лежит, включая вложенные папки-категории.
+     * Вложенные в предметы (parentItemId IS NOT NULL) не берём.
+     */
+    @Query("""
+        WITH RECURSIVE folder_tree(id) AS (
+            SELECT :folderId
+            UNION
+            SELECT f.id FROM folders f
+            INNER JOIN folder_tree ft ON f.parentId = ft.id
+            WHERE f.isDeleted = 0
+        )
+        SELECT * FROM items
+        WHERE parentId IN (SELECT id FROM folder_tree)
+          AND parentItemId IS NULL
+          AND isArchived = 0
+          AND isDeleted = 0
+        ORDER BY name COLLATE NOCASE ASC
+    """)
+    suspend fun getActiveItemsInFolderTree(folderId: String): List<ItemEntity>
+
+    // ============================================================
     // 🆕 v24.2.8 (15.12.2026): СТАТИСТИКА ВЛОЖЕНИЙ (ЛЮБАЯ ГЛУБИНА, С УЧЁТОМ ПАПОК)
     // ============================================================
 
