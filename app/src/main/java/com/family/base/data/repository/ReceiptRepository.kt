@@ -9,6 +9,7 @@ import okhttp3.FormBody
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.json.JSONObject
+import java.util.Locale
 import java.util.concurrent.TimeUnit
 
 /**
@@ -24,6 +25,12 @@ code = 1 — данные получены, code = 3 — превышен лим
 ⚠️ Обязательный заголовок Cookie: ENGID=1.1 — без него сервис возвращает 401.
 🆕 v23.4.2: Токен загружается из TokenStorage (EncryptedSharedPreferences).
 Если он не задан, используется fallback-значение, чтобы не ломать работу.
+
+🆕 v24.3.21 (31.12.2026): СКЛЕЙКА ОДИНАКОВЫХ ПОЗИЦИЙ.
+Если в чеке один товар пробит несколькими строками (например 24 банки пива —
+24 позиции по quantity=1 с одинаковым названием и ценой), они объединяются
+в одну позицию: quantity = 24, sum = сумма всех строк. Ключ склейки —
+нормализованное название (пробелы/регистр) + цена в копейках.
 */
 class ReceiptRepository {
     companion object {
@@ -200,6 +207,9 @@ class ReceiptRepository {
                 }
             }
 
+            // 🆕 v24.3.21: склейка одинаковых позиций (24 строки → «× 24»)
+            val mergedItems = mergeSameItems(items)
+
             val receipt = ReceiptData(
                 retailPlace = retailPlace,
                 retailPlaceAddress = json.optString("retailPlaceAddress"),
@@ -207,7 +217,7 @@ class ReceiptRepository {
                 dateTime = json.optString("dateTime"),
                 totalSumKopecks = json.optLong("totalSum", 0L),
                 operationType = json.optInt("operationType", 1),
-                items = items
+                items = mergedItems
             )
 
             Logger.log(
@@ -220,5 +230,59 @@ class ReceiptRepository {
             Logger.log(TAG, "parseResponse error: ${e.message}", e)
             Result.Error(code = -3, message = "Ошибка разбора ответа: ${e.message}")
         }
+    }
+
+    // ============================================================
+    // 🆕 v24.3.21: СКЛЕЙКА ОДИНАКОВЫХ ПОЗИЦИЙ
+    // ============================================================
+    /**
+     * Объединяет позиции с одинаковым названием (без учёта регистра и лишних
+     * пробелов) и одинаковой ценой в копейках: quantity и sum суммируются.
+     * Порядок — по первому появлению товара в чеке.
+     */
+    private fun mergeSameItems(items: List<ReceiptItem>): List<ReceiptItem> {
+        if (items.size <= 1) return items
+
+        val result = ArrayList<ReceiptItem>(items.size)
+        val indexByKey = HashMap<String, Int>(items.size)
+
+        for (item in items) {
+            val key = buildMergeKey(item)
+            val existingIndex = indexByKey[key]
+            if (existingIndex == null) {
+                indexByKey[key] = result.size
+                result.add(item)
+            } else {
+                val existing = result[existingIndex]
+                val newSum = if (existing.sumKopecks > 0L || item.sumKopecks > 0L) {
+                    existing.sumKopecks + item.sumKopecks
+                } else {
+                    ((existing.quantity + item.quantity) * existing.priceKopecks).toLong()
+                }
+                result[existingIndex] = existing.copy(
+                    quantity = existing.quantity + item.quantity,
+                    sumKopecks = newSum
+                )
+            }
+        }
+
+        if (result.size != items.size) {
+            Logger.log(
+                TAG,
+                "mergeSameItems: склеено ${items.size} → ${result.size} позиций"
+            )
+        }
+        return result
+    }
+
+    /**
+     * Ключ склейки: нормализованное название + цена в копейках.
+     */
+    private fun buildMergeKey(item: ReceiptItem): String {
+        val normalizedName = item.name
+            .replace(Regex("\\s+"), " ")
+            .trim()
+            .lowercase(Locale.ROOT)
+        return normalizedName + "|" + item.priceKopecks
     }
 }
